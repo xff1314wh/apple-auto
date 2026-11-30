@@ -1135,6 +1135,27 @@ def close_pay(max_tries=4):
 
 
 _PLAYER_SRC_WORDS = ("说点什么", "已成功领取", "后可领取", "后可领")
+# 挽留卡里「真的要走」的那些按钮：只认名字明确是退出的，绝不点「继续浏览」
+_LEAVE_CONFIRM = ("仍然离开", "仍要退出", "仍然退出", "确定退出", "确认离开")
+
+
+def _dismiss_leave_dialog(nodes):
+    """退出流程里碰上「继续浏览」挽留卡：点「仍然离开」把它过掉。
+
+    平时 GUARD 遇到这张卡点「继续浏览」（意思是不走了），但在退出流程里那样点等于
+    自己取消退出，页面会一直原地打转。这里只点名字明确是退出的按钮，找不到就不动，
+    交给后面的手段兜。
+
+    :return: True 已点掉；False 没找到退出按钮。
+    """
+    for n in nodes:
+        name = n["name"] or ""
+        if n["type"] == "XCUIElementTypeButton" and any(w in name for w in _LEAVE_CONFIRM):
+            quick.tap2(*n["center"])
+            log(f"  挽留弹窗点「{name}」继续退出")
+            time.sleep(0.2)
+            return True
+    return False
 
 
 def _on_player(items):
@@ -1239,6 +1260,10 @@ def close_ad(max_layers=8):
             return True
         if "领福利" in blob and "看广告得金币" in blob:
             return True
+
+        # 挽留卡（「继续浏览」）挡在中间时，先按「仍然离开」把退出继续下去
+        if _source_hit(nodes, ["继续浏览"]) and _dismiss_leave_dialog(nodes):
+            continue
 
         # 导航栏真值按钮：只认可访问性名字，不做"位置猜一个"的兜底（那会把页面图标当按钮）
         navs = [n for n in nodes
