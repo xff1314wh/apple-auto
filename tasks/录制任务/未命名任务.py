@@ -1177,15 +1177,18 @@ def _dismiss_leave_dialog(nodes):
 
 
 def _on_player(items):
-    """是否已回到播放页（咨询按钮变体 / 结束胶囊 / 进行胶囊任一命中）。
+    """是否已回到播放页：只认顶部快手倒计时胶囊（「Ns后可领取」/「已成功领取」）。
 
-    在线咨询会话页顶部也挂「已成功领取xx金币」，先按会话特征排除，否则会被当成播放页。
+    不能用「立即咨询 / 免费预约」这类按钮判：留资表单页、各类落地页上都有它们，
+    会把表单页当成播放页。实测后果是提交完表单没退出，流程就以为"已经回到播放页"
+    直接进倒计时等待，白跑一轮。
+    在线咨询会话页顶部也挂「已成功领取xx金币」，先按会话特征排除。
     """
     if _is_pay(items) or _is_goods(items):
         return False
     if hit(items, _CHAT_WORDS) is not None:
         return False
-    return hit(items, CONSULT_BTNS + ["已成功领取", "后可领取", "后可领"]) is not None
+    return _has_countdown_capsule(items)
 
 
 def _on_center(items):
