@@ -508,6 +508,10 @@ def classify(items, nodes=None):
     # 收银台 / 下单浮层优先级最高：任何交互都可能触发付款
     if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
         return "pay"
+    # 一屏挂 3 个以上卡片入口（了解更多 / 查看详情 / 去看看）一定是列表页，
+    # 先认列表，别被某条广告文案里的商品词带到"不点击、只等倒计时"的死路
+    if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 3:
+        return "aggregate"
     # 商品广告 / 商品详情：有购买入口，不点任何东西，看完视频直接跳过
     if hit(items, GOODS_WORDS) or _source_hit(nodes, GOODS_WORDS):
         return "goods"
@@ -1110,7 +1114,9 @@ PAY_WORDS = ["立即支付", "提交订单", "确认支付", "去支付", "收�
              "微信支付", "支付宝支付", "实付款", "立即下单"]
 # 商品广告页 / 商品详情页：同样不点，看完视频直接跳过
 GOODS_WORDS = ["主播严选", "加入购物车", "立即购买", "购买后确认收货", "确认收货",
-               "商品规格", "包装规格", "已售", "库存", "领券购买", "店铺优惠"]
+               "商品规格", "包装规格", "已售", "领券购买", "店铺优惠"]
+# 别把「库存」放进词表：广告文案里的「零库存」「清库存」会让整页误判成商品页，
+# 表现是"不点击只等倒计时"，而列表页上滑只会往下滚，整轮卡死。
 
 
 def _is_pay(items=None):
