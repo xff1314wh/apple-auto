@@ -10,9 +10,17 @@ raw 结果约定（各后端自行适配成这个结构）：
     [ [四点框, 文字, 置信度], ... ]
 """
 import io
+import os
 from typing import List, Optional, Tuple
 
 from PIL import Image
+
+# 检测模型的输入边长。rapidocr 默认 limit_type=min、limit=736，对 828×1792 的整屏图
+# 完全不缩放：单张要 2.2~5.4s 墙钟、吃掉 13 秒 CPU，四台并发时互相争核会拖到 14s。
+# 改成 max/640 后整屏缩到 640 宽再检测，实测单张 0.6s、2.4 秒 CPU，判型结果不变。
+# 需要回到原精度时设环境变量 OCR_LIMIT_TYPE=min、OCR_LIMIT=736 即可。
+OCR_LIMIT = int(os.environ.get("OCR_LIMIT", "640"))
+OCR_LIMIT_TYPE = os.environ.get("OCR_LIMIT_TYPE", "max")
 
 PHONE_W, PHONE_H = 414, 896
 
@@ -57,7 +65,9 @@ class RapidOcrBackend(OcrBackend):
                     "未安装 OCR 后端 rapidocr-onnxruntime，"
                     "请执行 pip install rapidocr-onnxruntime==1.3.9"
                 ) from e
-            self._engine = RapidOCR()
+            self._engine = RapidOCR(
+                det_limit_side_len=OCR_LIMIT, det_limit_type=OCR_LIMIT_TYPE
+            )
         return self._engine
 
     def recognize(self, image):
