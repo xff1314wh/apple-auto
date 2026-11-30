@@ -1316,6 +1316,31 @@ def _confirm_quit_by_nodes(nodes):
     return False
 
 
+def _back_to_ks():
+    """第三方 App 里回快手：只能回桌面再把快手切前台。
+
+    bundle 已经不是快手，说明快手容器根本不在前台，页面顶部不会有「返回快手」小条，
+    点固定坐标只会打到对方 App 自己的控件（实测 (46,38) 打在状态栏上，纯空耗）。
+    这里只切前台、不重拉，不影响账号权重。
+
+    :return: True 已在快手系内（含取不到 bundle 的情况）；False 两次都切不回来。
+    """
+    cur = quick.active_bundle()
+    if not cur or cur in KUAISHOU_BUNDLES:
+        return True
+    log(f"  前台为第三方 App {cur}，回桌面把快手切回前台")
+    for attempt in range(2):
+        quick.press_home()
+        time.sleep(0.5)
+        quick.open_app(TASK_BUNDLE)
+        time.sleep(1.2)
+        if quick.active_bundle() in KUAISHOU_BUNDLES:
+            log("  已切回快手")
+            return True
+        log(f"  第 {attempt + 1} 次切回快手未成功")
+    return False
+
+
 def close_ad(max_layers=8):
     """退出落地页 / 聊天窗 / 第三方页，退到播放页或任务中心为止。
 
@@ -1330,34 +1355,18 @@ def close_ad(max_layers=8):
     :return: True 已回到广告链（播放页 / 任务中心）；False 手段用尽仍未回链。
     """
     # ---- 一、先把第三方 App 甩掉 ----
-    # 快手容器里打开的外部页顶部有「返回快手」小条；点咨询直接跳到微信 / 浏览器这类
-    # 独立 App 时没有那条，手势也退不回来（微信里右滑是小程序返回，不是切 App），
-    # 只能回桌面再把快手切回前台——这是唯一可靠的路，不是重拉，只是切前台。
-    for attempt in range(3):
-        cur = quick.active_bundle()
-        if not cur or cur in KUAISHOU_BUNDLES:
-            break
-        if attempt == 0:
-            log(f"  前台为第三方 App {cur}，点左上角返回快手条")
-            quick.tap2(*C_BACK_KS)
-        elif attempt == 1:
-            log(f"  仍在第三方 App {cur}，边缘右滑返回")
-            quick.go_back(448)
-        else:
-            log(f"  第三方 App {cur} 退不掉，回桌面把快手切回前台")
-            quick.press_home()
-            time.sleep(0.4)
-            quick.open_app(TASK_BUNDLE)
-            time.sleep(1.2)
-        time.sleep(0.25)
-    else:
-        if quick.active_bundle() not in KUAISHOU_BUNDLES:
-            log("  第三方 App 三次都退不出来，放弃本次返回")
-            return False
+    # 一次到位：回桌面 → 快手切前台。不再先点「返回快手」条和边缘手势硬磨：
+    # 前台不是快手时那条根本不存在，手势在微信里也只会退小程序，实测空耗 20s+。
+    if not _back_to_ks():
+        log("  第三方 App 切不回来，放弃本次返回")
+        return False
 
     # ---- 二、快手内逐层返回：手段用一次就作废 ----
     tried = set()
     for step in range(max_layers):
+        # 退的过程中又跳去微信 / 浏览器：先切回来，本层不算用掉手段
+        if not _back_to_ks():
+            return False
         nodes = _xml_nodes() or []
         blob = " ".join(str(n["name"] or "") for n in nodes)
         if any(k in blob for k in _PLAYER_SRC_WORDS) and not any(k in blob for k in _CHAT_WORDS):
@@ -1550,13 +1559,9 @@ def back_to_player(tries=3):
                 log("  已回到广告播放页")
                 return True
             continue
-        cur = quick.active_bundle()
-        if cur and cur not in KUAISHOU_BUNDLES:
-            log(f"  前台第三方 App {cur}，拉回快手")
-            quick.tap2(*C_BACK_KS)
-            time.sleep(POST_OPEN)
-            quick.go_back(448)
-            time.sleep(POST_OPEN)
+        if not _back_to_ks():
+            log("  第三方 App 拉不回来，本次放弃")
+            return False
     ok = _on_player(shot_items())
     if not ok:
         log(f"  {tries} 次尝试仍没回到播放页")
