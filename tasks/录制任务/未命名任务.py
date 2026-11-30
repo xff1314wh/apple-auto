@@ -465,12 +465,15 @@ def classify(items, nodes=None):
     # 任务中心（常叠一层翻倍/奖励弹层）：别落进 unknown 去空滑上报
     if hit(items, ["看广告得金币"]) and hit(items, ["领福利"]):
         return "center"
+    # 列表型落地页：每张卡片各挂一个「查看详情 / 了解更多」，正文还常写「有人拨打电话
+    # 咨询问题」。这类要先点进详情页看有没有咨询 / 表单入口，不能因为出现「拨打电话」
+    # 就判成电话页空滑过去（教育、医美、家装投流页基本都是这个结构）。
+    if hit(items, ["查看详情"]) or sum(1 for it in items if "了解更多" in (it.text or "")) >= 2:
+        return "aggregate"
     if hit(items, _PHONE_WORDS) or _source_hit(nodes, _PHONE_WORDS):
         return "phone"
     if hit(items, _EMPTY_WORDS) or _source_hit(nodes, _EMPTY_WORDS):
         return "empty"
-    if hit(items, ["查看详情", "了解更多"]):
-        return "aggregate"
     # 转化条上的咨询入口：以前只认「立即咨询」并返回 player（不点），
     # 于是挂着「在线咨询」的落地页落到 unknown，去空滑上报。
     if hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
@@ -1213,6 +1216,15 @@ def tap_in_aggregate(items):
 
     :return: True 已点击；False 没有可用候选（页面只有按钮 / 导航）。
     """
+    # 卡片主按钮就是「查看详情」时优先点它：进详情页才有机会看到咨询 / 表单入口，
+    # 随机点卡片标题容易点到无关内容。
+    btn = next((it for it in items if "查看详情" in (it.text or "")
+                and 40 <= it.center[0] <= 380 and 200 <= it.center[1] <= 1150), None)
+    if btn is not None:
+        log(f"  列表页点「查看详情」{btn.center}")
+        quick.tap2(int(btn.center[0]), int(btn.center[1]))
+        time.sleep(random.uniform(0.5, 0.9))
+        return True
     cands = []
     for it in items:
         t = (it.text or "").strip()
