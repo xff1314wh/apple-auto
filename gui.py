@@ -186,10 +186,13 @@ class Runner:
     def running(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self, cmd):
+    def start(self, cmd, extra_env=None):
+        """启动子进程。extra_env 注入全局设置（如 OCR_DEVICE），不进命令行。"""
         if self.running():
             return False
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+        if extra_env:
+            env.update({k: str(v) for k, v in extra_env.items() if v is not None})
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             self.proc = subprocess.Popen(
@@ -760,12 +763,18 @@ class ComboDialog(tk.Toplevel):
 
 
 class App:
+    # 全局参数（不分任务）：统一存进 params 文件里的保留键
+    GLOBAL_KEY = "_global"
+    # 界面文案 -> 传给子进程的 OCR_DEVICE 值
+    OCR_DEVICES = {"CPU": "cpu", "GPU": "gpu"}
+
     def __init__(self, root):
         self.root = root
         self.queue = queue.Queue()
         self.runner = Runner(self._log)
         self.entries = {}
         self.params = self._read_params()
+        self.globals = dict(self.params.get(self.GLOBAL_KEY) or {})
         self.current = 0
         self.row_of_op = {}
         self.op_of_row = {}
@@ -825,10 +834,37 @@ class App:
             self.preview = None
             self.btn_preview.configure(text="手机画面")
 
+    def _ocr_label(self):
+        """当前全局 OCR 设备的界面文案（存 cpu/gpu，显示 CPU/GPU）。"""
+        cur = self.globals.get("ocr_device", "cpu")
+        for label, code in self.OCR_DEVICES.items():
+            if code == cur:
+                return label
+        return "CPU"
+
+    def _on_ocr_device(self, _evt=None):
+        """切换全局 OCR 设备并立即落盘，下次启动任务时生效。"""
+        label = self.ocr_device.get()
+        code = self.OCR_DEVICES.get(label, "cpu")
+        self.globals["ocr_device"] = code
+        self.params[self.GLOBAL_KEY] = dict(self.globals)
+        self._save_params()
+        note = "（首帧约 10 秒预热，之后每帧约 0.1 秒）" if code == "gpu" else ""
+        self._log(f"OCR 设备切到 {label}，下次启动任务生效{note}")
+
     def _build(self):
         top = ttk.Frame(self.root, padding=(14, 10, 14, 4))
         top.pack(fill="x")
         ttk.Label(top, text="苹果手机自动化", font=("Microsoft YaHei UI", 15, "bold")).pack(side="left")
+
+        # 全局 OCR 推理设备：只注入环境变量，由 core/ocr.py 自己读，命令行不掺参数
+        ttk.Label(top, text="OCR 设备", foreground="#555").pack(side="left", padx=(20, 4))
+        self.ocr_device = ttk.Combobox(top, values=list(self.OCR_DEVICES),
+                                       width=6, state="readonly")
+        self.ocr_device.set(self._ocr_label())
+        self.ocr_device.pack(side="left")
+        self.ocr_device.bind("<<ComboboxSelected>>", self._on_ocr_device)
+
         self.status = ttk.Label(top, text="设备：未检查", foreground="#888")
         self.status.pack(side="right", padx=(0, 10))
         ttk.Button(top, text="检查连接", command=self._check).pack(side="right", padx=6)
@@ -1178,7 +1214,8 @@ class App:
             self._save_params()
         self._log(f"\n>>> {op['group']} / {op['name']}")
         self._log("    " + " ".join(str(c) for c in cmd[1:]))
-        if self.runner.start(cmd):
+        extra = {"OCR_DEVICE": self.globals.get("ocr_device", "cpu")}
+        if self.runner.start(cmd, extra_env=extra):
             self.btn_start.configure(state="disabled")
             self.btn_stop.configure(state="normal")
             self.status.configure(text="运行中", foreground="#0a7a52")
