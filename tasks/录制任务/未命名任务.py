@@ -1328,12 +1328,11 @@ def _back_to_ks():
     cur = quick.active_bundle()
     if not cur or cur in KUAISHOU_BUNDLES:
         return True
-    log(f"  前台为第三方 App {cur}，回桌面把快手切回前台")
+    log(f"  前台为第三方 App {cur}，把快手切回前台")
     for attempt in range(2):
-        quick.press_home()
-        time.sleep(0.5)
-        quick.open_app(TASK_BUNDLE)
-        time.sleep(1.2)
+        # 只做前台切换，不新建 session：新建等于 launch，会重启 App、把页面状态丢光
+        quick.app_activate(TASK_BUNDLE)
+        time.sleep(0.6)
         if quick.active_bundle() in KUAISHOU_BUNDLES:
             log("  已切回快手")
             return True
@@ -1416,9 +1415,10 @@ def close_ad(max_layers=8):
             acts.append(("back", bck_ctr, "source 返回箭头退出"))
         if bar_ctr:
             acts.append(("bar", bar_ctr, "容器返回退出（导航条左箭头）"))
+        # 边缘手势只留一次：iOS 的返回手势只认"从最左边缘起手"，y 起点不影响结果，
+        # 同一个页面连做两次只是白等两个手势往返（实测空耗 2s/层）
         acts += [("corner", C_BACK, "固定坐标左上箭头"),
-                 ("g448", None, "边缘右滑返回（中部）"),
-                 ("g200", None, "边缘右滑返回（上部）"),
+                 ("g448", None, "边缘右滑返回"),
                  ("capsule", C_CAPSULE_X, "固定坐标胶囊 ×")]
         pending = [(k, c, t) for k, c, t in acts if k not in tried]
 
@@ -1441,8 +1441,8 @@ def close_ad(max_layers=8):
 
         key, ctr, label = pending[0]
         tried.add(key)
-        if key in ("g448", "g200"):
-            quick.go_back(448 if key == "g448" else 200)
+        if key == "g448":
+            quick.go_back(448)
             log("  " + label)
         else:
             quick.tap2(*ctr)

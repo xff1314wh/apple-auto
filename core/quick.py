@@ -340,6 +340,16 @@ def activate_app(bundle):
     return r if r.get("session") else {"error": r}
 
 
+def app_activate(bundle):
+    """把已在后台的 App 拉到前台，不重启进程。
+
+    与 activate_app 的区别：activate_app 走新建 session，等价 launch，会把 App 重启、
+    页面状态丢光；这个端点只做前台切换，App 还活着时原页面原样留着。
+    """
+    return _req("POST", f"/session/{session()}/wda/apps/activate",
+                {"bundleId": bundle}, timeout=15)
+
+
 def terminate_app(bundle):
     """杀后台进程（DVT pkill，按 bundleId 匹配，需 tunneld 在跑）。
 
