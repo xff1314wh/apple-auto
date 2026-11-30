@@ -381,21 +381,86 @@ def prepare():
     return True
 
 
+_SUGGEST_SKIP = ("搜索", "取消", "综合", "视频", "用户", "图片", "智能", "直播", "商品",
+                 "猜你想搜", "搜索发现", "历史", "清空", "换一批")
+
+
+def _related_to(sug, kw):
+    """联想词必须和原词沾边：搜索建议区常混着「历史搜索」，那是上一个词，直接点会搜成别的行业。"""
+    chars = {c for c in kw.strip() if c.strip()}
+    if not chars:
+        return True
+    hit = sum(1 for c in chars if c in sug)
+    return hit >= max(1, int(len(chars) * 0.5) + (1 if len(chars) % 2 else 0))
+
+
+def _pick_suggestion(items, kw):
+    """从搜索框下方的联想词里随机挑一条：直接按关键词搜太机械，联想词更像真人搜索。"""
+    cands = []
+    for it in items:
+        t = (it.text or "").strip()
+        if not (2 <= len(t) <= 24):
+            continue
+        if any(w in t for w in _SUGGEST_SKIP):
+            continue
+        if not (90 <= it.center[1] <= 620):
+            continue
+        if _related_to(t, kw):
+            cands.append(it)
+    return random.choice(cands) if cands else None
+
+
+def _search_state(items, kw):
+    """result 已在结果页 / suggest 在搜索建议页 / none 搜索页都没打开。"""
+    txt = " ".join((it.text or "") for it in items)
+    if "综合" in txt and "视频" in txt:
+        return "result"
+    head = (kw or "").strip()[:2]
+    if head and any(head in (it.text or "") for it in items):
+        return "suggest"
+    return "none"
+
+
 def do_search(kw):
-    """发现页 → 搜索关键词 → 进入结果页。"""
-    quick.tap2(*S_ICON)
-    time.sleep(POST_OPEN)
-    GUARD.check_and_handle()
+    """首页 → 搜索关键词 → 结果页；输入后优先随机采纳一条相关联想词，全程校验。
 
-    quick.tap2(*S_BOX)
-    time.sleep(TAP_GAP)
-    _fill_search_box(kw)
-    time.sleep(POST_OPEN)  # 等下拉联想加载
+    以前不校验：搜索图标点空后脚本照样往下走，会在首页信息流里干等 30 秒。
+    """
+    for attempt in range(3):
+        back_home()
+        quick.tap2(*S_ICON)
+        time.sleep(POST_OPEN + 0.2)
+        GUARD.check_and_handle()
+        quick.tap2(*S_BOX)
+        time.sleep(TAP_GAP)
+        _fill_search_box(kw)
+        time.sleep(POST_OPEN + 0.5)  # 等下拉联想
 
-    quick.tap2(*S_BTN)
-    time.sleep(POST_OPEN + 0.4)
-    GUARD.check_and_handle()
-    log(f"已搜索「{kw}」")
+        items = shot_items()
+        state = _search_state(items, kw)
+        if state == "none":
+            log(f"第 {attempt + 1} 次没打开搜索页，重试")
+            continue
+        if state == "result":
+            log(f"已搜索「{kw}」")
+            return True
+
+        sug = _pick_suggestion(items, kw)
+        if sug is not None:
+            quick.tap2(int(sug.center[0]), int(sug.center[1]))
+            log(f"采纳联想词「{sug.text}」（原词「{kw}」）")
+            time.sleep(TAP_GAP + 0.7)   # 点联想词后结果页要重新加载，0.3 常来不及
+        else:
+            quick.tap2(*S_BTN)
+            log(f"没有相关联想词，直接搜「{kw}」")
+            time.sleep(POST_OPEN + 0.4)
+        GUARD.check_and_handle()
+        if _search_state(shot_items(), kw) == "result":
+            log(f"已搜索「{kw}」")
+            return True
+        log("搜索没出结果页，重试")
+    log("搜索 3 次仍未进结果页，跳过本轮")
+    return False
 
 
 def watch_one():
@@ -461,9 +526,28 @@ def _tap_back_arrow():
 
 
 def back_home():
-    """结果页 → 发现页。"""
+    """回到底部有 tab 栏的首页。
+
+    只点返回箭头时，若停在「关注」tab 的直播页，箭头是自绘的、点不动，
+    上一轮就会一直留在直播页，下一轮点搜索图标也就点空了。
+    """
     for _ in range(2):
         _tap_back_arrow()
+    home = None
+    for it in shot_items():
+        t = (it.text or "").strip()
+        if t == "首页" and it.center[1] >= 760:
+            home = it
+            break
+    if home is not None:
+        quick.tap2(int(home.center[0]), int(home.center[1]))
+        time.sleep(TAP_GAP)
+    else:
+        # 没有底部 tab 栏（直播页 / 全屏页）：回主屏重新拉起
+        quick.press_home()
+        time.sleep(POST_OPEN)
+        quick.open_app(KUAISHOU_BUNDLE)
+        time.sleep(POST_OPEN + 0.5)
 
 
 def _tap_video_tab():
@@ -485,7 +569,13 @@ def _tap_video_tab():
     else:
         quick.tap2(*TAB_VIDEO)
         log("没找到「视频」tab 文字，用固定坐标兜底")
-    time.sleep(TAP_GAP + 0.1)
+    time.sleep(TAP_GAP + 0.6)   # 切 tab 后网格要重新加载，等封面出来再点，否则点在空白处
+
+
+def _in_player(items):
+    """是否已经在播放页（全屏视频）：评论入口 / 相关搜索 / 展开 任一出现即是。"""
+    text = " ".join((it.text or "") for it in items)
+    return any(k in text for k in ("发条有爱评论", "说点什么", "相关搜索", "展开"))
 
 
 def _swipe_next():
@@ -497,13 +587,22 @@ def _swipe_next():
 def run_once(kw):
     """一个搜索词：进结果 → 首条视频 → 上滑切条看 SWIPE_VIDEOS 条，不退回结果页。"""
     log(f"本轮关键词「{kw}」")
-    do_search(kw)
+    if not do_search(kw):
+        return
     escape_to_kuaishou()
 
     _tap_video_tab()          # 先切「视频」tab，纯封面网格（按文字定位，顺序不固定）
     GUARD.check_and_handle()
     quick.tap2(*FIRST_CARD)   # 点首条封面进播放页
     time.sleep(POST_OPEN + 0.3)
+    if not _in_player(shot_items()):
+        # 网格列间距/首行高度会变，固定点偶尔落在空白处：退到第二张封面再试一次
+        log("首条封面没点开，改点右侧封面")
+        quick.tap2(300, 330)
+        time.sleep(POST_OPEN + 0.3)
+    if not _in_player(shot_items()):
+        log("点封面仍没进播放页，直接上滑进流")
+        _swipe_next()
     GUARD.check_and_handle()
     escape_to_kuaishou()
 
