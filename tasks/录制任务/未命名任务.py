@@ -62,6 +62,41 @@ SUBMIT_WORDS = [
     # 试听 / 体验
     "免费试听", "申请试听", "免费体验", "立即体验",
 ]
+# 真正的提交/确认类：表单填完后优先点它，别去点旁边的「获取验证码」
+_COMMIT_STRICT = ["提交", "确认提交", "立即提交", "确定", "确认", "下一步"]
+
+# 验证码按钮靠「动词 + 名词」组合定位，不用完整短语：OCR 常把「获取验证码」拆成
+# 「获取」「验证码」两行，完整短语就永远匹配不到。
+_CODE_ACT = ("获取", "发送", "重发", "重新获取", "免费获取", "立即获取")
+_CODE_NOUN = ("验证", "动态码")
+# 输入框占位一律排除：「请输入验证码」点下去只会把光标放进输入框
+_CODE_SKIP_HINTS = ("请输入", "请填写", "输入手机", "输入验证")
+
+
+def _find_code_btn(items, nodes=None):
+    """定位「获取验证码」类按钮，返回坐标；找不到返回 None。
+
+    整行命中优先；OCR 拆行时把同一水平带的动词行与名词行合成一个按钮，取中点。
+    """
+    def usable(t):
+        t = (t or "").strip()
+        return bool(t) and not any(h in t for h in _CODE_SKIP_HINTS)
+
+    for it in (items or []):
+        t = it.text or ""
+        if usable(t) and any(k in t for k in _CODE_ACT) and any(n in t for n in _CODE_NOUN):
+            return it.center
+    acts = [it for it in (items or []) if usable(it.text) and any(k in (it.text or "") for k in _CODE_ACT)]
+    nouns = [it for it in (items or []) if usable(it.text) and any(n in (it.text or "") for n in _CODE_NOUN)]
+    for a in acts:
+        for b in nouns:
+            if abs(a.center[1] - b.center[1]) <= 26:
+                return ((a.center[0] + b.center[0]) / 2.0, (a.center[1] + b.center[1]) / 2.0)
+    for n in (nodes or []):
+        blob = ((n["name"] or "") + " " + (n["value"] or "")).strip()
+        if usable(blob) and any(k in blob for k in _CODE_ACT) and any(x in blob for x in _CODE_NOUN):
+            return n["center"]
+    return None
 
 DEFAULT_ROUNDS = 10  # 0 = 一直跑
 TASK_NAME = "快手广告咨询"
@@ -1032,17 +1067,33 @@ def handle_lead():
             if _select_row(nodes) is not None:
                 log("  必选项仍是「请选择」状态，放弃提交")
                 return False
-            sub = next((n for n in nodes if n["type"] in ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeOther")
-                        and any(k in (n["name"] + n["value"]) for k in SUBMIT_WORDS)), None)
+            _btn_types = ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeOther")
+            sub = next((n for n in nodes if n["type"] in _btn_types
+                        and any(k in (n["name"] + n["value"]) for k in _COMMIT_STRICT)), None)
+            if sub is None:
+                sub = next((n for n in nodes if n["type"] in _btn_types
+                            and any(k in (n["name"] + n["value"]) for k in SUBMIT_WORDS)), None)
             if sub is not None:
                 quick.tap2(*sub["center"])
                 log("  已点提交（source 定位），立即返回")
                 time.sleep(TAP_GAP)
                 return
-            btn = hit(items, SUBMIT_WORDS)
+            code_pos = _find_code_btn(items, nodes)
+            if code_pos is not None:
+                quick.tap2(int(code_pos[0]), int(code_pos[1]))
+                log("  已点「获取验证码」（拆行/变体兜底），立即返回")
+                time.sleep(TAP_GAP)
+                return
+            btn = hit(items, _COMMIT_STRICT) or hit(items, SUBMIT_WORDS)
             if btn:
                 quick.tap2(*[int(v) for v in btn.center])
                 log("  已点提交（OCR 兜底定位），立即返回")
+                time.sleep(TAP_GAP)
+                return
+            code_pos = _find_code_btn(items, nodes)
+            if code_pos is not None:
+                quick.tap2(int(code_pos[0]), int(code_pos[1]))
+                log("  已点「获取验证码」（拆行/变体兜底），立即返回")
                 time.sleep(TAP_GAP)
                 return
         else:
@@ -1076,10 +1127,16 @@ def handle_lead():
             if not filled_kinds:
                 log("  没填到任何字段，放弃提交，直接返回")
                 return False
-            btn = hit(items, SUBMIT_WORDS)
+            btn = hit(items, _COMMIT_STRICT) or hit(items, SUBMIT_WORDS)
             if btn:
                 quick.tap2(*[int(v) for v in btn.center])
                 log("  已点提交 / 发送验证码，立即返回")
+                time.sleep(TAP_GAP)
+                return
+            code_pos = _find_code_btn(items, nodes)
+            if code_pos is not None:
+                quick.tap2(int(code_pos[0]), int(code_pos[1]))
+                log("  已点「获取验证码」（拆行/变体兜底），立即返回")
                 time.sleep(TAP_GAP)
                 return
 
@@ -1327,15 +1384,18 @@ def _back_to_ks():
     :return: True 已在快手系内（含取不到 bundle 的情况）；False 两次都切不回来。
     """
     cur = quick.active_bundle()
-    if not cur or cur in KUAISHOU_BUNDLES:
+    if not cur:
         return True
-    log(f"  前台为第三方 App {cur}，把快手切回前台")
+    # 严格只认本轮任务的 App：停在「另一个快手」也算走错场，必须切回来
+    if cur == TASK_BUNDLE:
+        return True
+    log(f"  当前前台是 {cur}，切回本轮目标 App {TASK_BUNDLE}")
     for attempt in range(2):
         # 只做前台切换，不新建 session：新建等于 launch，会重启 App、把页面状态丢光
         quick.app_activate(TASK_BUNDLE)
         time.sleep(0.6)
-        if quick.active_bundle() in KUAISHOU_BUNDLES:
-            log("  已切回快手")
+        if quick.active_bundle() == TASK_BUNDLE:
+            log("  已切回目标 App")
             return True
         log(f"  第 {attempt + 1} 次切回快手未成功")
     # 前台停在桌面说明 App 根本没在跑（被系统回收 / 表单页崩了），只切前台叫不醒，
@@ -1343,8 +1403,8 @@ def _back_to_ks():
     log("  App 已不在前台，重新拉起")
     quick.open_app(TASK_BUNDLE)
     time.sleep(1.6)
-    if quick.active_bundle() in KUAISHOU_BUNDLES:
-        log("  已重新拉起快手")
+    if quick.active_bundle() == TASK_BUNDLE:
+        log("  已重新拉起目标 App")
         return True
     return False
 
@@ -1962,6 +2022,7 @@ def _apply_cli():
 
 
 def main():
+    global TASK_BUNDLE
     _apply_cli()
     max_rounds = DEFAULT_ROUNDS
     rounds = 0
@@ -1972,6 +2033,11 @@ def main():
         return
     if conn.get("reconnected"):
         print("WDA 会话已重建")
+    # 前台已经停在快手系某个 App 时跟随它：用户在快手做任务，不能按默认参数把他切到极速版
+    cur_app = quick.active_bundle()
+    if cur_app in KUAISHOU_BUNDLES and cur_app != TASK_BUNDLE:
+        log(f"当前前台是 {cur_app}，跟随它（参数给的是 {TASK_BUNDLE}）")
+        TASK_BUNDLE = cur_app
 
     # 同上：单跑停在快手系里就接着跑，别重开 App 把手机带回桌面。
     if MINUTES > 0 or quick.active_bundle() not in KUAISHOU_BUNDLES:
