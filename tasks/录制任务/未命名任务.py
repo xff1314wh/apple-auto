@@ -34,7 +34,8 @@ PHONE_PREFIXES = ["138", "139", "135", "136", "137", "150", "151", "158", "159",
 # 单选卡片常见选项文案关键词
 OPTION_WORDS = ["本人", "孩子", "岁", "度", "颗", "以内", "以上", "不确定", "男性", "女性", "男", "女", "是", "否"]
 # 隐私 / 用户协议勾选文案
-AGREEMENT_WORDS = ["已阅读并同意", "阅读并同意", "阅读并接受", "隐私协议", "用户协议", "隐私保护协议", "保护协议"]
+AGREEMENT_WORDS = ["已阅读并同意", "阅读并同意", "阅读并接受", "隐私协议", "用户协议", "隐私保护协议", "保护协议",
+                   "保护声明", "授权与保护", "个人信息授权"]
 # 表单字段语义分类（跨行业通用，按标签 / 占位词判断填什么）
 FIELD_PHONE = ["手机", "电话", "联系方式"]
 FIELD_NAME = ["姓名", "名字", "称呼"]
@@ -327,32 +328,39 @@ def _field_eid(placeholder):
     """
     if not placeholder:
         return None
-    xp = (f'//XCUIElementTypeTextField[@value="{placeholder}" '
-          f'or @name="{placeholder}" or @label="{placeholder}"]')
-    return quick.find_by_xpath(xp)
+    # 脱敏回显的框 value 已是 192****4229，只有 placeholderValue 还留着「请输入您的电话」，
+    # 所以这个属性必须查（实测能查到，旧注释说查不到是错的）
+    for attr in ("placeholderValue", "value", "name", "label"):
+        eid = quick.find_by_xpath(f'//XCUIElementTypeTextField[@{attr}="{placeholder}"]')
+        if eid:
+            return eid
+    return None
 
 
 def _fill_field(n, text, eid=None):
-    """聚焦并写入一个输入框：占位词 xpath 优先，其次顺序配对 eid，回退坐标 tap + keys。
+    """聚焦并写入一个输入框，成功返回 True。
 
-    定位顺序：占位符语义属性 → 批量类型配对 eid → 坐标兜底；写入用 set_value 覆盖，
-    端点失败再退回 keys 逐字注入。
+    H5 表单的值由前端 JS 托管：WDA 的 set_value 改了 DOM 会被覆盖回去（实测返回成功
+    但读回没变）。可靠链路是「标准 clear 端点清空 → 真实键盘输入」，
+    set_value 只在拿不到 element id、只能按坐标时作兜底。
     """
     target = _field_eid(n["placeholder"] or n["value"]) or eid
     if target:
         quick.click(target)
         time.sleep(LEAD_GAP)
-        # 先清空：脱敏回显的框（192****4229）直接覆盖不生效，清成占位提示后再写才进得去
-        quick.set_value(target, "")
+        quick.set_value(target, "")                       # 普通框这一步就清干净了
+        time.sleep(0.1)
+        quick._req("POST", f"/session/{quick.session()}/element/{target}/clear",
+                   None, timeout=10)                     # 受控框只能靠这个端点清
         time.sleep(0.12)
-        resp = quick.set_value(target, text)
-        if isinstance(resp, dict) and resp.get("error"):
-            quick.keys(text)
-    else:
-        quick.tap2(*n["center"])
-        time.sleep(LEAD_GAP)
-        quick.keys(text)
+        quick.keys(text)                                 # 真实按键，前端才会收到
+        time.sleep(0.1)
+        return True
+    quick.tap2(*n["center"])
+    time.sleep(LEAD_GAP)
+    quick.keys(text)
     time.sleep(0.06)
+    return True
 
 
 # 登录墙 / 验证墙：第三方账号登录、滑块/身份核实。这类页面绝不填资料、不提交，直接退出
@@ -664,20 +672,26 @@ def _masked_phone(nodes):
 
 
 def _force_phone(fields):
-    """把脱敏电话框清空重填成新号并读回校验，成功返回 True。"""
+    """把脱敏电话框清空重填成新号并读回校验，成功返回 True。
+
+    读回按 placeholder 找同一个框，不按坐标：键盘弹出会让整页上移 200pt，
+    用 center 比对必然错位（第一版就是这么失败的）。
+    """
     for f in fields:
         if _classify_field(f["placeholder"]) != "phone":
             continue
-        new = gen_phone()
-        _fill_field(f, new, _field_eid(f["placeholder"]))
-        time.sleep(0.35)
-        for x in _xml_nodes():
-            if x["type"] != "XCUIElementTypeTextField" or x["center"] != f["center"]:
-                continue
-            v = (x["value"] or "").strip()
-            if v.isdigit() and len(v) == 11:
-                log(f"  电话已重填成完整号 {v[:3]}****{v[-4:]}")
-                return True
+        _fill_field(f, gen_phone(), _field_eid(f["placeholder"]))
+        time.sleep(0.4)
+        nodes = _xml_nodes()
+        if _masked_phone(nodes):
+            continue
+        for x in nodes:
+            if (x["type"] == "XCUIElementTypeTextField"
+                    and _classify_field(x["placeholder"]) == "phone"):
+                v = (x["value"] or "").strip()
+                if v.isdigit() and len(v) == 11:
+                    log(f"  电话已重填成完整号 {v[:3]}****{v[-4:]}")
+                    return True
     return False
 
 
@@ -818,6 +832,7 @@ def handle_lead():
                     eid = eids[tf_idx[id(f)]] if tf_idx[id(f)] < len(eids) else None
                     if _already_filled(f):
                         filled_fields.add(f["center"])
+                        filled_kinds.add(fkind)   # 页面本来就有合法值，同样算"填好了"
                         continue
                     _write_textfield(f, fkind, eid, filled_fields, filled_kinds)
                     filled_keys.add(fkey)
@@ -842,19 +857,21 @@ def handle_lead():
                 eid = eids[tf_idx[id(f)]] if tf_idx[id(f)] < len(eids) else None
                 if _already_filled(f):
                     filled_fields.add(f["center"])
+                    filled_kinds.add(kind)        # 已有真值计入，避免安全阀误杀
                     continue
                 _write_textfield(f, kind, eid, filled_fields, filled_kinds)
                 filled_keys.add((kind, "", hint))
                 log(f"  source 兜底填入（{kind}）于 {f['center']}")
 
-            # 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项
-            if _select_row(nodes) is not None:
-                pick_select_first()
-                nodes = _xml_nodes()
-
             # 收键盘，避免遮挡协议行
             quick.tap2(207, 150)
             time.sleep(LEAD_GAP)
+
+            # 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项。
+            # 必须放在收键盘之后：键盘弹出时整页上移 200pt，按坐标点会点到别的地方
+            if _select_row(nodes) is not None:
+                pick_select_first()
+                nodes = _xml_nodes()
 
             # 勾选隐私协议：优先取协议文字左侧的小尺寸圆点节点，否则按文字左缘偏移
             if not agreed:
