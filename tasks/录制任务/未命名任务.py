@@ -1915,6 +1915,7 @@ def _apply_cli():
     p.add_argument("--minutes", default=None)
     p.add_argument("--app", default=None, choices=["kuaishou", "nebula"])
     p.add_argument("--clean-start", default="on", choices=["on", "off"])
+    p.add_argument("--ocr-device", default=None, choices=["cpu", "gpu"])
     a = p.parse_args()
     if a.rounds:
         DEFAULT_ROUNDS = int(a.rounds)
@@ -1924,6 +1925,8 @@ def _apply_cli():
         MINUTES = float(a.minutes)
         DEFAULT_ROUNDS = 0        # 按时间跑时，轮次不参与
     CLEAN_START = (a.clean_start != "off")
+    if a.ocr_device:
+        ocr_mod.set_device(a.ocr_device)
 
 
 def main():

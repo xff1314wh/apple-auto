@@ -40,6 +40,21 @@
           },
           "default": "on",
           "width": 16
+        },
+        {
+          "key": "ocr_device",
+          "label": "OCR 推理设备",
+          "kind": "choice",
+          "values": [
+            "cpu",
+            "gpu"
+          ],
+          "value_labels": {
+            "cpu": "CPU（稳，单帧约 2 秒）",
+            "gpu": "GPU CUDA（快，首帧有预热）"
+          },
+          "default": "cpu",
+          "width": 20
         }
       ],
       "hint": "看广告得金币：逐条进广告落地页，按类型分支咨询（聊天发话术/电话跳过/空结果刷新/留资按需提交），叉号关闭后推下一条。",

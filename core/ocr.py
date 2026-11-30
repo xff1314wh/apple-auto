@@ -22,6 +22,22 @@ from PIL import Image
 OCR_LIMIT = int(os.environ.get("OCR_LIMIT", "640"))
 OCR_LIMIT_TYPE = os.environ.get("OCR_LIMIT_TYPE", "max")
 
+# 推理设备：cpu / gpu。gpu 需要 onnxruntime-gpu + 下面目录里的 CUDA 12.1 运行时。
+OCR_DEVICE = os.environ.get("OCR_DEVICE", "cpu").strip().lower()
+# cudnn9 / cublas / cudart 所在目录（整套运行时已在 E 盘，不在系统盘）
+CUDA_BIN = os.environ.get(
+    "OCR_CUDA_BIN", r"E:\CUDA\CUDAToolkit\CUDA\V12.1\bin"
+)
+# 模型归项目所有，不依赖 site-packages 里的包内副本
+_MODEL_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "ocr"
+)
+_MODEL_FILES = {
+    "det": "ch_PP-OCRv4_det_infer.onnx",
+    "rec": "ch_PP-OCRv4_rec_infer.onnx",
+    "cls": "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+}
+
 PHONE_W, PHONE_H = 414, 896
 
 
@@ -49,25 +65,52 @@ class OcrBackend:
 
 
 class RapidOcrBackend(OcrBackend):
-    """rapidocr-onnxruntime（ONNX Runtime CPU）后端。引擎懒加载、单例复用。"""
+    """rapidocr-onnxruntime 后端。引擎懒加载、单例复用，设备可选 cpu / gpu。"""
 
     name = "rapid"
 
-    def __init__(self):
+    def __init__(self, device: str = "cpu"):
         self._engine = None
+        self.requested = (device or "cpu").strip().lower()
+        self.actual = "cpu"  # 真实生效的设备，GPU 起不来会回落
+
+    @staticmethod
+    def _build_kwargs(use_gpu: bool):
+        kwargs = {"det_limit_side_len": OCR_LIMIT, "det_limit_type": OCR_LIMIT_TYPE}
+        for sub, fname in _MODEL_FILES.items():
+            path = os.path.join(_MODEL_DIR, fname)
+            if os.path.exists(path):
+                kwargs[f"{sub}_model_path"] = path
+        if use_gpu:
+            # 三个子模型各自有开关，只开 det 会让 rec 仍跑 CPU，收益打折
+            kwargs.update(det_use_cuda=True, rec_use_cuda=True, cls_use_cuda=True)
+        return kwargs
 
     def _lazy(self):
-        if self._engine is None:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-            except ImportError as e:
-                raise RuntimeError(
-                    "未安装 OCR 后端 rapidocr-onnxruntime，"
-                    "请执行 pip install rapidocr-onnxruntime==1.3.9"
-                ) from e
-            self._engine = RapidOCR(
-                det_limit_side_len=OCR_LIMIT, det_limit_type=OCR_LIMIT_TYPE
-            )
+        if self._engine is not None:
+            return self._engine
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+        except ImportError as e:
+            raise RuntimeError(
+                "未安装 OCR 后端 rapidocr-onnxruntime，"
+                "请执行 pip install rapidocr-onnxruntime==1.3.9"
+            ) from e
+
+        if self.requested == "gpu":
+            _add_cuda_dll_dir()
+            if _gpu_available():
+                try:
+                    self._engine = RapidOCR(**self._build_kwargs(True))
+                    self.actual = "gpu"
+                    return self._engine
+                except Exception as e:
+                    print(f"[ocr] GPU 后端初始化失败，回落到 CPU：{e}")
+            else:
+                print("[ocr] 当前 onnxruntime 没有 CUDAExecutionProvider，回落到 CPU")
+
+        self._engine = RapidOCR(**self._build_kwargs(False))
+        self.actual = "cpu"
         return self._engine
 
     def recognize(self, image):
@@ -75,8 +118,63 @@ class RapidOcrBackend(OcrBackend):
         return result or []
 
 
+def _add_cuda_dll_dir():
+    """把 E 盘的 CUDA 运行目录挂进 DLL 搜索路径（进程内只需一次）。
+
+    onnxruntime 加载 onnxruntime_providers_cuda.dll 用的是
+    LoadLibraryEx + LOAD_WITH_ALTERED_SEARCH_PATH，不认 AddDllDirectory，
+    只有进程 PATH 有效，所以两条都做。
+    """
+    if not os.path.isdir(CUDA_BIN):
+        print(f"[ocr] CUDA 目录不存在，GPU 不可用：{CUDA_BIN}")
+        return
+    try:
+        os.add_dll_directory(CUDA_BIN)
+    except (OSError, AttributeError) as e:
+        print(f"[ocr] 添加 CUDA DLL 目录失败：{e}")
+
+    try:
+        import ctypes
+        cur = os.environ.get("PATH", "")
+        if CUDA_BIN.lower() not in cur.lower():
+            new = CUDA_BIN + ";" + cur
+            os.environ["PATH"] = new
+            # os.environ 改的是 Python 侧副本，这里显式写进 Win32 环境块
+            ctypes.windll.kernel32.SetEnvironmentVariableW("PATH", new)
+    except Exception as e:
+        print(f"[ocr] 设置 CUDA PATH 失败：{e}")
+
+
+def _gpu_available() -> bool:
+    try:
+        import onnxruntime as ort
+        return "CUDAExecutionProvider" in ort.get_available_providers()
+    except Exception:
+        return False
+
+
 _BACKENDS = {"rapid": RapidOcrBackend}
 _backend_cache = {}
+
+
+def set_device(device: str) -> str:
+    """切换推理设备，已加载的引擎会被丢弃，下次识别按新设备重建。"""
+    global OCR_DEVICE
+    d = (device or "cpu").strip().lower()
+    if d not in ("cpu", "gpu"):
+        raise ValueError(f"OCR 设备只能是 cpu/gpu，收到 {device!r}")
+    if d != OCR_DEVICE:
+        OCR_DEVICE = d
+        _backend_cache.clear()
+    return OCR_DEVICE
+
+
+def device_info(backend: str = "rapid") -> str:
+    """返回实际生效的设备（引擎未加载时返回请求值）。"""
+    for key, obj in _backend_cache.items():
+        if key[0] == backend:
+            return getattr(obj, "actual", key[1])
+    return OCR_DEVICE
 
 
 def _load_pil(image) -> Image.Image:
@@ -100,18 +198,21 @@ def _to_ndarray(image):
     return np.array(_load_pil(image))
 
 
-def recognize(image, backend: str = "rapid") -> List[OcrItem]:
+def recognize(image, backend: str = "rapid", device: Optional[str] = None) -> List[OcrItem]:
     """识别图片，返回标准化 OcrItem 列表。
 
     :param image: 截图字节 / PIL.Image / ndarray
     :param backend: 后端名，默认 "rapid"
+    :param device: cpu / gpu，不传则用模块级 OCR_DEVICE
     """
     if backend not in _BACKENDS:
         raise ValueError(f"未知 OCR 后端: {backend}，可选 {list(_BACKENDS)}")
 
-    if backend not in _backend_cache:
-        _backend_cache[backend] = _BACKENDS[backend]()
-    raw = _backend_cache[backend].recognize(_to_ndarray(image))
+    use_device = (device or OCR_DEVICE).strip().lower()
+    key = (backend, use_device)
+    if key not in _backend_cache:
+        _backend_cache[key] = _BACKENDS[backend](device=use_device)
+    raw = _backend_cache[key].recognize(_to_ndarray(image))
 
     img_w, img_h = _image_size(image)
     if img_w == 0 or img_h == 0:
