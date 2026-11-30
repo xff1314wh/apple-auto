@@ -6,6 +6,21 @@
       "script": "tasks/录制任务/未命名任务.py",
       "fields": [
         {
+          "key": "app",
+          "label": "App",
+          "default": "nebula",
+          "kind": "choice",
+          "values": [
+            "nebula",
+            "kuaishou"
+          ],
+          "value_labels": {
+            "nebula": "快手极速版",
+            "kuaishou": "快手"
+          },
+          "width": 12
+        },
+        {
           "key": "rounds",
           "label": "跑多少轮后停 (0=一直跑)",
           "default": "10",
