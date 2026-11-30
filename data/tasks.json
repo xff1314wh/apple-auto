@@ -1,0 +1,89 @@
+{
+  "tasks": [
+    {
+      "name": "快手广告咨询",
+      "group": "录制任务",
+      "script": "tasks/录制任务/未命名任务.py",
+      "fields": [
+        {
+          "key": "rounds",
+          "label": "跑多少轮后停 (0=一直跑)",
+          "default": "10",
+          "width": 8
+        },
+        {
+          "key": "clean_start",
+          "label": "启动时清后台重开 App",
+          "kind": "choice",
+          "values": [
+            "on",
+            "off"
+          ],
+          "value_labels": {
+            "on": "重开（干净，约多花 3~5 秒）",
+            "off": "只切前台（快）"
+          },
+          "default": "on",
+          "width": 16
+        }
+      ],
+      "hint": "看广告得金币：逐条进广告落地页，按类型分支咨询（聊天发话术/电话跳过/空结果刷新/留资按需提交），叉号关闭后推下一条。",
+      "source": "record"
+    },
+    {
+      "name": "定向养号",
+      "group": "录制任务",
+      "script": "tasks/录制任务/养号任务.py",
+      "fields": [
+        {
+          "key": "app",
+          "label": "在哪个平台养",
+          "default": "nebula",
+          "kind": "choice",
+          "values": [
+            "nebula",
+            "kuaishou"
+          ],
+          "value_labels": {
+            "nebula": "快手极速版",
+            "kuaishou": "快手"
+          },
+          "width": 12
+        },
+        {
+          "key": "rounds",
+          "label": "跑多少个词后停 (0=一直跑)",
+          "default": "10",
+          "width": 8
+        },
+        {
+          "key": "keywords",
+          "label": "搜索词(逗号/空格分隔,空=默认词表)",
+          "default": "",
+          "width": 22,
+          "optional": true
+        },
+        {
+          "key": "videos",
+          "label": "每个词上滑看几条",
+          "default": "3",
+          "width": 6
+        },
+        {
+          "key": "like_prob",
+          "label": "点赞概率 (0~1)",
+          "default": "0.6",
+          "width": 6
+        },
+        {
+          "key": "comment_prob",
+          "label": "评论概率 (0~1)",
+          "default": "0.25",
+          "width": 6
+        }
+      ],
+      "hint": "定向垂直养号：一行填搜索词(留空用默认词表)，全量洗牌逐个跑；每个词搜完从联想列表随机点一条，进视频后上滑看指定条数，按概率点赞、评论；关注/留资默认关。",
+      "source": "program"
+    }
+  ]
+}

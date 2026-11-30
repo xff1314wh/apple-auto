@@ -76,6 +76,7 @@ HANDOFF_ENABLED = True
 TAP_GAP = 0.08      # 单次点击 / 输入后最小停顿
 POST_OPEN = 0.15    # 跳转 / 进落地页后的起稳等待（底线，再短易误判白屏）
 ROUND_GAP = 0.1     # 两轮之间间隔
+CLEAN_START = True      # 启动时是否清后台重开 App（GUI 可切，见 --clean-start）
 VIDEO_WAIT_MAX = 22.0  # 播放页倒计时最长等待（业务必须看完，不可压）
 POLL_GAP = 0.2      # 状态轮询间隔
 ROW_TOL = 60        # 任务标题与同行按钮允许的 y 坐标差（逻辑像素）
@@ -1710,7 +1711,7 @@ def prepare():
     """冷启动 → 归位到「任务中心」（本任务起始页）；已在位直接返回，可重复调用。"""
     log(f"准备起始页：任务中心（{TASK_BUNDLE}）")
     quick.ensure_session()
-    quick.open_app(TASK_BUNDLE, clean=True)
+    quick.open_app(TASK_BUNDLE, clean=CLEAN_START)
     time.sleep(1.8)                  # 冷启动起稳
     quick.ensure_session()           # App 被杀后旧会话失效，必须重建
     time.sleep(0.3)
@@ -1897,13 +1898,18 @@ def run_once(round_no):
 
 
 def _apply_cli():
-    """解析命令行：位置参数 rounds，可选 --minutes / --app（组合编排透传用）。"""
-    global DEFAULT_ROUNDS, MINUTES, TASK_BUNDLE
+    """解析命令行：位置参数 rounds，可选 --minutes / --app / --clean-start。
+
+    --clean-start on|off：启动时是否清后台重开 App（默认 on）。
+    off 只把 App 切到前台，省掉冷启动那 3~5 秒，代价是停在不干净的页面要多退几层。
+    """
+    global DEFAULT_ROUNDS, MINUTES, TASK_BUNDLE, CLEAN_START
     import argparse
     p = argparse.ArgumentParser()
     p.add_argument("rounds", nargs="?", default=None)
     p.add_argument("--minutes", default=None)
     p.add_argument("--app", default=None, choices=["kuaishou", "nebula"])
+    p.add_argument("--clean-start", default="on", choices=["on", "off"])
     a = p.parse_args()
     if a.rounds:
         DEFAULT_ROUNDS = int(a.rounds)
@@ -1912,6 +1918,7 @@ def _apply_cli():
     if a.minutes:
         MINUTES = float(a.minutes)
         DEFAULT_ROUNDS = 0        # 按时间跑时，轮次不参与
+    CLEAN_START = (a.clean_start != "off")
 
 
 def main():
