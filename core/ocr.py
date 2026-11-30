@@ -99,6 +99,7 @@ class RapidOcrBackend(OcrBackend):
 
         if self.requested == "gpu":
             _add_cuda_dll_dir()
+            _patch_cudnn_algo_search()
             if _gpu_available():
                 try:
                     self._engine = RapidOCR(**self._build_kwargs(True))
@@ -116,6 +117,41 @@ class RapidOcrBackend(OcrBackend):
     def recognize(self, image):
         result, _ = self._lazy()(image)
         return result or []
+
+
+def _patch_cudnn_algo_search():
+    """把 CUDA 的卷积算法搜索从 EXHAUSTIVE 改成 HEURISTIC。
+
+    rapidocr 把 cudnn_conv_algo_search 写死成 EXHAUSTIVE：它对每个新输入形状
+    穷举上百种卷积算法。OCR 的文本行数每帧都在变，rec 模型的 batch/宽度也跟着变，
+    于是几乎每帧都在做一次全量搜索 —— 实测单帧能炸到 31 秒，反而比 CPU 慢 10 倍。
+    改成 HEURISTIC 后稳定在 0.1~0.3 秒，预热也从 10 秒降到 1.5 秒。
+
+    只改 provider 选项，不动 site-packages 里的包文件。
+    """
+    try:
+        import rapidocr_onnxruntime.utils as _u
+    except ImportError:
+        return
+    if getattr(_u.InferenceSession, "_orc_patched", False):
+        return
+    _orig = _u.InferenceSession
+
+    def _patched(model, sess_options=None, providers=None, **kw):
+        if providers:
+            fixed = []
+            for p in providers:
+                if isinstance(p, tuple) and p[0] == "CUDAExecutionProvider":
+                    opts = dict(p[1] or {})
+                    opts["cudnn_conv_algo_search"] = "HEURISTIC"
+                    fixed.append((p[0], opts))
+                else:
+                    fixed.append(p)
+            providers = fixed
+        return _orig(model, sess_options=sess_options, providers=providers, **kw)
+
+    _patched._orc_patched = True
+    _u.InferenceSession = _patched
 
 
 def _add_cuda_dll_dir():
