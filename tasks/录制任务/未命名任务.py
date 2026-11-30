@@ -78,7 +78,6 @@ POST_OPEN = 0.15    # 跳转 / 进落地页后的起稳等待（底线，再短�
 ROUND_GAP = 0.1     # 两轮之间间隔
 VIDEO_WAIT_MAX = 22.0  # 播放页倒计时最长等待（业务必须看完，不可压）
 POLL_GAP = 0.2      # 状态轮询间隔
-COUNTDOWN_GAP = 2.0   # 倒计时 OCR 轮询间隔（秒）
 ROW_TOL = 60        # 任务标题与同行按钮允许的 y 坐标差（逻辑像素）
 BROWSE_SWIPES = 1   # 无咨询入口时，落地页上下滑动浏览次数
 BROWSE_HOLD = (0.4, 0.8)  # 每次滑动后停留浏览的随机时长区间（秒）
@@ -527,8 +526,7 @@ def classify(items, nodes=None):
         return "player"
     # 顶部挂着快手倒计时胶囊（「17s后可领取1875金币」/「已成功领取」）就是广告播放页：
     # 底下的广告推广组件常带「立即咨询」，不先认播放页就会被判成咨询页再跑一轮。
-    if any(("后可领取" in (it.text or "") or "已成功领取" in (it.text or ""))
-           and it.center[1] < 130 for it in items):
+    if _has_countdown_capsule(items):
         return "player"
     # 先看是不是能填的单页留资表单：商户聚合列表页底部常挂「手机号 + 提交」，这种要填表，
     # 不能再按 aggregate 跳过（否则页面明明有输入框却什么都不做）。
@@ -555,6 +553,15 @@ def classify(items, nodes=None):
 
 
 # ============ 分支处置 ============
+def _has_countdown_capsule(items):
+    """顶部有没有快手倒计时胶囊（「17s后可领取1875金币」/「已成功领取…」）。
+
+    这颗胶囊只出现在广告播放页，是判断"当前到底是不是播放页"最硬的信号。
+    """
+    return any(("后可领取" in (it.text or "") or "已成功领取" in (it.text or ""))
+               and it.center[1] < 130 for it in items)
+
+
 def _countdown_done(items):
     """倒计时是否结束：顶部胶囊变「已成功领取」。
 
@@ -566,28 +573,42 @@ def _countdown_done(items):
         if "已成功领取" not in t:
             continue
         cx, cy = it.center
-        if "金币" in t and cx < 150:
+        if cy >= 130:
             continue
-        if cy < 130:
-            return True
+        # 金币到账提示贴左上角弹出，文字中心 x 更小；倒计时胶囊是居中排列的，
+        # 「已成功领取927金币」这颗中心 x 约 120，原来的 150 阈值会把它一起排掉，
+        # 结果每条广告都判不出结束、白等满 22 秒上限。
+        if "金币" in t and cx < 100:
+            continue
+        return True
     return False
 
 
 def wait_countdown(max_wait=None):
     """等播放页倒计时结束。
 
-    走完胶囊变「已成功领取」才往下走；每 COUNTDOWN_GAP 秒 OCR 一次，等待期不做
-    任何操作。不做漏识提前结束：广告没看完不切下一条，等到上限超时兜底。
+    走完胶囊变「已成功领取」才往下走。不额外 sleep：截一帧 + OCR 本身就要 3 秒多，
+    那就是天然的轮询间隔，再叠 2 秒只会把每轮拖到 5 秒多，22 秒上限里只能看 4 次。
+
+    连看两帧都没有倒计时胶囊，说明当前根本不是播放页（多半退到了中间页），
+    这时直接返回，别在非播放页空等满 22 秒。
+
+    :return: True 倒计时走完或等满上限（一直在播放页）；False 当前不在播放页。
     """
     deadline = time.time() + (max_wait or VIDEO_WAIT_MAX)
     items = shot_items()
+    frames = 0
     while time.time() < deadline:
         if _countdown_done(items):
             log("  倒计时已结束")
-            return
-        time.sleep(COUNTDOWN_GAP)
+            return True
+        frames += 1
+        if frames >= 2 and not _has_countdown_capsule(items):
+            log("  两帧都没有倒计时胶囊，当前不是播放页，停止等待")
+            return False
         items = shot_items()
     log("  倒计时等待超时，继续往下走")
+    return True
 
 
 def open_consult():
@@ -1212,6 +1233,63 @@ def handle_unknown(items, round_no, depth):
     return False
 
 
+_EXTRA_COIN_WORDS = ("本次有额外", "领取额外金币", "额外多得金币")
+_QUIT_CONFIRM_WORDS = ("忍痛离开", "仍然离开", "确定退出", "确认退出", "确认离开")
+
+
+def dismiss_quit_confirm(items=None):
+    """退出直播 / 退出落地页时的二次确认弹窗：点确认键。
+
+    文案是「真的舍得离开吗 / 退出将失去该报名机会，确认退出吗？」，
+    确认键叫「忍痛离开」，挽留键叫「我也报名」。不点确认键就退不出去——
+    后面的等待和上滑切条全被这层弹窗挡着，现象就是这一条怎么都切不走。
+    """
+    items = items if items is not None else shot_items()
+    if not hit(items, ["真的舍得离开", "退出将失去", "忍痛离开"]):
+        return False
+    # 必须精确等于按钮文案：提示行「退出将失去该报名机会，确认退出吗？」里也含
+    # 「确认退出」这几个字，用子串匹配会点到那行提示上，弹窗根本不关
+    norm = lambda t: (t or "").replace(" ", "").strip()
+    btn = next((it for it in items if norm(it.text) in _QUIT_CONFIRM_WORDS), None)
+    if btn is None:
+        return False
+    quick.tap2(*btn.center)
+    log(f"  二次确认弹窗：点「{btn.text}」退出")
+    time.sleep(0.4)
+    return True
+
+
+def claim_extra_coin(items=None):
+    """广告播完后盖在页面上的「额外金币任务」弹层：点「领取额外金币」去逛 15 秒。
+
+    这个弹层是全屏覆盖的：点空白关不掉、下滑也只收起一半，不处理就会挡住上滑切条，
+    整轮卡在同一页（现象是"这条怎么都切不走"）。点「领取额外金币」会跳到天猫逛 15 秒
+    换 300 金币；天猫是从快手内部打开的，顶部有「返回快手」条，退回来实测 2.9s。
+
+    :return: True 已领并回到快手；False 当前没有这个弹层。
+    """
+    items = items if items is not None else shot_items()
+    if not hit(items, _EXTRA_COIN_WORDS):
+        return False
+    btn = hit(items, ["领取额外金币", "领金币"])
+    if btn is None:
+        return False
+    quick.tap2(*btn.center)
+    log(f"  额外金币弹层：点「{btn.text}」，逛 15 秒")
+    time.sleep(15.5)
+    if quick.active_bundle() not in KUAISHOU_BUNDLES:
+        quick.tap2(*C_BACK_KS)
+        time.sleep(0.6)
+    if quick.active_bundle() not in KUAISHOU_BUNDLES:
+        log("  顶部返回快手条没生效，回桌面切前台")
+        quick.press_home()
+        time.sleep(0.4)
+        quick.open_app(TASK_BUNDLE)
+        time.sleep(1.2)
+    log("  额外金币已领，回到快手")
+    return True
+
+
 def close_ad(max_layers=8):
     """退出落地页 / 聊天窗 / 第三方页，退到播放页或任务中心为止。
 
@@ -1678,6 +1756,11 @@ def run_once(round_no):
         if kind in ("pay", "live", "goods"):
             # 商品购买 / 商品详情 / 直播页：一律不点击任何内容（不点商品、不下单、不互动），
             # 只等这条广告的倒计时走完，再切下一条。
+            # 但这几类页常常先弹一层「真的舍得离开吗」二次确认，不点「忍痛离开」
+            # 退不出去，后面的等待和上滑都会被它挡住。
+            if dismiss_quit_confirm(items):
+                items = shot_items()
+                log(f"  确认退出后判为 {classify(items, _xml_nodes())}")
             log(f"  {kind} 页：不点击，等倒计时走完直接下一条")
             wait_countdown()
             next_ad()
@@ -1762,8 +1845,14 @@ def run_once(round_no):
             handle_center()
             break
         if kind == "player":
-            log("  仍在播放页，无需落地处置")
-            break
+            if claim_extra_coin(items):
+                items = shot_items()
+                nodes = _xml_nodes()
+                kind = classify(items, nodes)
+                log(f"  领完额外金币，当前判为 {kind}")
+            if kind == "player":
+                log("  仍在播放页，无需落地处置")
+                break
         if kind == "unknown":
             handle_unknown(items, round_no, depth)
             browse_in_place()
