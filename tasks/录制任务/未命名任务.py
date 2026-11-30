@@ -104,7 +104,8 @@ LIVE_OCR_WEAK = ["说点什么", "在线观众", "进入直播间"]
 
 # ============ 标定坐标（414×896） ============
 # L0 任务中心
-C_WELFARE = (362, 372)          # 「看广告得金币」行 · 领福利
+C_WELFARE = (362, 483)          # 「看广告得金币」行 · 领福利（新版任务中心实测）
+C_POPUP_CLOSE = (371, 187)      # 运营弹窗右上角 ×（新版任务中心实测，非顶部栏图标位）
 C_RED_BALL = (47, 160)          # 发现页左上红包悬浮球 → 任务中心（H5，实测约 4 秒加载）
 # L1 播放页咨询按钮（收起态 / 展开态）
 C_CONSULT_FOLDED = (207, 732)
@@ -500,6 +501,11 @@ def classify(items, nodes=None):
     """
     if nodes is None:
         nodes = _xml_nodes()
+    # 快手任务中心：标题栏固定是「任务中心 + 金币商城 + 规则」，这一页里挂的第三方
+    # 广告任务文案（如「去支付宝芭芭农场施肥」）会整条命中收银台词表里的「去支付」，
+    # 让整页被判成收银台然后"不点击、等倒计时"，直接卡死在任务中心。页面本身先认出来。
+    if hit(items, ["任务中心"]) is not None and hit(items, ["金币商城"]) is not None:
+        return "center"
     # 收银台 / 下单浮层优先级最高：任何交互都可能触发付款
     if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
         return "pay"
@@ -1658,12 +1664,25 @@ def close_popup(items=None):
     也不再用右上角几何猜坐标（会猜到「金币商城」图标上）。
     :return: True 关掉了一个弹窗；False 当前没有可关的弹窗。
     """
+    items = items if items is not None else shot_items()
     pos = _close_by_name(_xml_nodes())
-    if pos is None:
+    if pos is not None:
+        quick.tap2(*pos)
+        time.sleep(POST_OPEN)
+        log(f"  已关闭弹窗（source 关闭节点 {pos}）")
+        return True
+    # 快手自家运营弹窗（「瓜分百亿金币」这类）的 × 是个没有名字的 Image，source 里认不出、
+    # OCR 也读不出 × 字符，于是弹窗一直盖着任务列表，领福利永远锚不到。
+    # 只有页面确实是这类弹窗时才按弹窗右上角点一次，点完验证标题词真的消失。
+    if hit(items, POPUP_WORDS) is None:
         return False
-    quick.tap2(*pos)
+    quick.tap2(*C_POPUP_CLOSE)
     time.sleep(POST_OPEN)
-    log(f"  已关闭弹窗（source 关闭节点 {pos}）")
+    after = shot_items()
+    if hit(after, POPUP_WORDS) is not None:
+        log(f"  运营弹窗点 {C_POPUP_CLOSE} 没关掉，留给下轮")
+        return False
+    log(f"  已关闭运营弹窗（弹窗右上角 {C_POPUP_CLOSE}）")
     return True
 
 
