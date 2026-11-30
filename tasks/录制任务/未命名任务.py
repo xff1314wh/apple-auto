@@ -351,19 +351,13 @@ def _fill_field(n, text, eid=None):
     target = _field_eid(n["placeholder"] or n["value"]) or eid
     if target:
         quick.click(target)
-        time.sleep(LEAD_GAP)
         quick.set_value(target, "")                       # 普通框这一步就清干净了
-        time.sleep(0.1)
         quick._req("POST", f"/session/{quick.session()}/element/{target}/clear",
                    None, timeout=10)                     # 受控框只能靠这个端点清
-        time.sleep(0.12)
         quick.keys(text)                                 # 真实按键，前端才会收到
-        time.sleep(0.1)
         return True
     quick.tap2(*n["center"])
-    time.sleep(LEAD_GAP)
     quick.keys(text)
-    time.sleep(0.06)
     return True
 
 
@@ -530,7 +524,9 @@ def classify(items, nodes=None):
         return "player"
     # 顶部挂着快手倒计时胶囊（「17s后可领取1875金币」/「已成功领取」）就是广告播放页：
     # 底下的广告推广组件常带「立即咨询」，不先认播放页就会被判成咨询页再跑一轮。
-    if _has_countdown_capsule(items):
+    # 胶囊里的「已成功领取」说明奖励早就领完了，人已经点进落地页、胶囊只是残留在顶部；
+    # 这种页面再判播放页会白等一轮 20 秒。只有还在倒计时（「后可领取」）才是真播放页。
+    if _has_countdown_capsule(items) and not (_countdown_done(items) and _landing_cta(items)):
         return "player"
     # 先看是不是能填的单页留资表单：商户聚合列表页底部常挂「手机号 + 提交」，这种要填表，
     # 不能再按 aggregate 跳过（否则页面明明有输入框却什么都不做）。
@@ -538,7 +534,9 @@ def classify(items, nodes=None):
         return "lead"
     # 一屏挂多个卡片入口（去看看 / 查看详情 / 了解更多）才是列表页；
     # 只有单个入口的是某张卡片的详情页，往下走按咨询 / 表单判。
-    if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 2:
+    # 只有一个「查看详情」的广告落地页（百度系教育广告最常见）也是一条可点的入口，
+    # 之前卡在 >=2 上，这类页面全落 unknown 被空滑当死页处理。
+    if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1:
         return "aggregate"
     if hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
         return "consult"
@@ -557,6 +555,13 @@ def classify(items, nodes=None):
 
 
 # ============ 分支处置 ============
+def _landing_cta(items):
+    """页面带明确的落地页 CTA（咨询按钮 / 查看详情）：说明人已经在落地页，不在播放页。"""
+    if hit(items, CONSULT_ONLY) is not None:
+        return True
+    return any(any(k in (it.text or "") for k in _DETAIL_ENDS) for it in items)
+
+
 def _has_countdown_capsule(items):
     """顶部有没有快手倒计时胶囊（「17s后可领取1875金币」/「已成功领取…」）。
 
@@ -643,9 +648,7 @@ def handle_chat():
                 and n["center"][1] > 700), None)
     pos = box["center"] if box else C_INPUT
     quick.tap2(*pos)
-    time.sleep(LEAD_GAP)
     quick.keys(CONSULT_TEXT)
-    time.sleep(0.2)
     # 先把键盘收回去：键盘弹起时整页上移，「发送」的位置跟着键盘高度变；收回去后
     # 输入栏回到底栏固定位置，点它才是真正的发送键（C_RETURN 那个位置是「换行」）。
     quick.tap2(*C_KB_HIDE)
@@ -965,7 +968,6 @@ def handle_lead():
                         continue
                     quick.tap2(*opt["center"])
                     used_opt_names.add(opt["name"])
-                    time.sleep(LEAD_GAP)
                     log(f"  source 点选选项 {opt['name']}（{b['title']}）")
 
             # 未归属到标题的输入框：兜底按占位词分类填
@@ -1005,7 +1007,6 @@ def handle_lead():
                     cx, cy = dot["center"] if dot else (max(24, int(agree["x"] - 12)), agree["center"][1])
                     quick.tap2(cx, cy)
                     agreed = True
-                    time.sleep(LEAD_GAP)
                     log("  已勾选隐私协议")
 
             # 提交按钮：source 定位优先；封闭 WebView 按钮 source 抓不到，退回 OCR 文字定位
@@ -1046,31 +1047,25 @@ def handle_lead():
                     continue
                 if kind == "phone":
                     quick.tap2(*[int(v) for v in it.center])
-                    time.sleep(LEAD_GAP)
                     quick.keys(gen_phone())
                     filled_kinds.add("phone")
-                    time.sleep(0.1)
                     log("  OCR 填入随机手机号")
                 elif kind == "name":
                     quick.tap2(*[int(v) for v in it.center])
-                    time.sleep(LEAD_GAP)
                     quick.keys(gen_name())
                     filled_kinds.add("name")
-                    time.sleep(0.1)
                     log("  OCR 填入随机姓名")
             if not agreed:
                 agree = hit(items, AGREEMENT_WORDS)
                 if agree:
                     quick.tap2(max(24, int(agree.box[0][0] - 24)), int(agree.center[1]))
                     agreed = True
-                    time.sleep(LEAD_GAP)
                     log("  OCR 勾选隐私协议")
 
             opt = _first_option(items, used_opts)
             if opt:
                 quick.tap2(*[int(v) for v in opt.center])
                 used_opts.add(tuple(int(v) for v in opt.center))
-                time.sleep(LEAD_GAP)
 
             if not filled_kinds:
                 log("  没填到任何字段，放弃提交，直接返回")
@@ -1337,6 +1332,14 @@ def _back_to_ks():
             log("  已切回快手")
             return True
         log(f"  第 {attempt + 1} 次切回快手未成功")
+    # 前台停在桌面说明 App 根本没在跑（被系统回收 / 表单页崩了），只切前台叫不醒，
+    # 只能真拉起来；宁可丢页面状态，也不能整轮空转
+    log("  App 已不在前台，重新拉起")
+    quick.open_app(TASK_BUNDLE)
+    time.sleep(1.6)
+    if quick.active_bundle() in KUAISHOU_BUNDLES:
+        log("  已重新拉起快手")
+        return True
     return False
 
 
@@ -1764,6 +1767,9 @@ def next_ad():
 
 def run_once(round_no):
     log(f"--- 第 {round_no} 轮开始 ---")
+    # 上一轮可能停在第三方 App / 落地层里，先把快手切回前台再判断：
+    # 否则第一帧抓的是别人家的页面，后面必然判 unknown
+    _back_to_ks()
     ensure_chain()
     # 广告刚打开即进咨询 / 落地页填表，不等播放倒计时；落地页操作与播放并行
     open_consult()
@@ -1779,12 +1785,19 @@ def run_once(round_no):
         GUARD.check_and_handle(items)
         nodes = _xml_nodes()
         kind = classify(items, nodes)
-        if kind == "unknown" and len(items) < 3:
-            # 只认得出 0~2 条文字，多半还在白屏加载，短等重判一次再决定退出
+        # 刚点完入口时页面还在渲染，第一帧常常判不出类型：现在取帧只要 0.5 秒，
+        # 比页面加载还快，固定睡 0.15 秒不够。改成连判三次（条件轮询，不是盲等），
+        # 页面 200ms 就绪的第一次重判就能认出来，真正不认识的只多花两帧。
+        for _ in range(2):
+            if kind != "unknown":
+                break
             time.sleep(POLL_GAP)
             items = shot_items()
             nodes = _xml_nodes()
             kind = classify(items, nodes)
+        if kind == "unknown":
+            blob = " | ".join((it.text or "").replace("|", "/")[:24] for it in items)
+            log(f"  unknown 帧文字：{blob}")
         log(f"  落地页类型：{kind}（第 {depth + 1} 层）")
 
         if kind in ("pay", "live", "goods"):
@@ -1967,6 +1980,14 @@ def main():
             time.sleep(ROUND_GAP)
     except KeyboardInterrupt:
         print("手动停止")
+    finally:
+        # 收尾：跑满轮次 / 手动停止都走这里，把快手带回前台并退回播放页，
+        # 别把手机停在第三方 App 或落地页上
+        _back_to_ks()
+        if close_ad(max_layers=3):
+            log("  收尾完成，已回到快手广告链")
+        else:
+            log("  收尾未退到播放页，已切回快手")
 
 
 if __name__ == "__main__":
