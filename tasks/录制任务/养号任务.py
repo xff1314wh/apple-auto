@@ -49,7 +49,7 @@ COMMENT_PROB = 0.25          # 每条视频评论概率
 
 # —— 节奏（秒）——
 POST_OPEN = 0.30             # 进页面后的起稳等待
-TAP_GAP = 0.10               # 单次点击后最小停顿
+TAP_GAP = 0.30               # 单次点击后停顿：养号没有逐步 OCR 校验，靠固定等待让 UI 反应完
 ROUND_GAP = 0.5              # 两个搜索词之间间隔
 FALLBACK_HOLD = 30.0        # 读不到时间码（字幕遮挡/无进度条）时统一停留秒数
 MIN_HOLD = 8.0               # 读到时长但已接近尾声时的最小停留秒数
@@ -366,6 +366,7 @@ def _fill_search_box(kw):
         quick.set_value(eid, kw)
     else:
         quick.keys(kw)
+    time.sleep(TAP_GAP)   # 输入后等键盘/联想词回填，紧接着的点击才不会落在旧位置
 
 
 def prepare():
