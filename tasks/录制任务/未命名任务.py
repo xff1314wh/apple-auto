@@ -80,8 +80,6 @@ VIDEO_WAIT_MAX = 22.0  # 播放页倒计时最长等待（业务必须看完，�
 POLL_GAP = 0.2      # 状态轮询间隔
 ROW_TOL = 60        # 任务标题与同行按钮允许的 y 坐标差（逻辑像素）
 BROWSE_SWIPES = 1   # 无咨询入口时，落地页上下滑动浏览次数
-BROWSE_HOLD = (0.1, 0.25)  # 滑动后额外停留（秒）：手势本身要 1~1.9s，页面已经停住了，
-                           # 再叠 0.4~0.8 只是纯等待，一次滑动被拖成 2.5s
 LEAD_GAP = 0.06      # 表单内点击 / 输入后的最小间隔（秒，尽量快）
 LEAD_SCROLL_WAIT = 0.15  # 表单上滑到下一屏后的起稳等待（秒）
 # 播放页底部转化 / 咨询按钮文案变体
@@ -1102,9 +1100,7 @@ def browse_in_place(swipes=None, quiet=False):
     """
     for _ in range(swipes if swipes is not None else BROWSE_SWIPES):
         quick.swipe2(207, 640, 207, 300, 280)
-        time.sleep(random.uniform(*BROWSE_HOLD))
         quick.swipe2(207, 300, 207, 560, 240)
-        time.sleep(random.uniform(*BROWSE_HOLD))
     if not quiet:
         log("  无咨询入口：已滑动浏览，准备返回")
 
@@ -1815,25 +1811,19 @@ def run_once(round_no):
             # 点开后可能是商户详情 / 表单 / 第三方 App / 又一个落地页，统一由
             # back_to_player 逐层退，退到任务中心也会点「领福利」重新回链。
             if depth == 0:
-                browse_in_place(1, quiet=True)
-                after = shot_items()          # 滑动后重新取帧，别用滑动前的旧坐标
-                if tap_in_aggregate(after):
-                    time.sleep(random.uniform(0.6, 1.2))
+                after = shot_items()
+                if not tap_in_aggregate(after):
+                    # 第一轮没点中卡片，才滑一轮（上滑+下滑共两次）兜底，再点一次
+                    browse_in_place(1, quiet=True)
                     after = shot_items()
-                    kind_after = classify(after, _xml_nodes())
-                    log(f"  点开后判为 {kind_after}")
-                    if kind_after in ("lead", "chat"):
-                        # 点开的正是留资表单 / 在线咨询，按对应流程走完再退
-                        handle_opened(kind_after)
-                    # 点开还是聚合/详情页就不再点第二个：详情页里再点容易钻进商品和下单页
-                    elif kind_after == "unknown":
-                        # 详情页里咨询入口常埋在下面：往下滚一屏再判一次
-                        browse_in_place(1, quiet=True)
-                        after = shot_items()
-                        k2 = classify(after, _xml_nodes())
-                        log(f"  详情页滚一屏后判为 {k2}")
-                        if k2 in ("lead", "chat"):
-                            handle_opened(k2)
+                    tap_in_aggregate(after)
+                time.sleep(random.uniform(0.6, 1.2))
+                after = shot_items()
+                kind_after = classify(after, _xml_nodes())
+                log(f"  点开后判为 {kind_after}")
+                if kind_after in ("lead", "chat"):
+                    # 点开的正是留资表单 / 在线咨询，按对应流程走完再退
+                    handle_opened(kind_after)
                 if not back_to_player():
                     fallback_reset = True
             else:

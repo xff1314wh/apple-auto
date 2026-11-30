@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:8100"
+ACT_TIMEOUT = 8          # 点击 / 手势超时（秒）：正常 1~2s 就回，卡住也只等 8s 而不是 40s
 MJPEG_PORT = 9100          # WDA 内置 MJPEG 屏幕流端口（设备端持续推 JPEG）
 UDID = "00008030-001E44DE02D0802E"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -205,15 +206,16 @@ def tap2(x, y):
                              {"type": "pointerDown", "button": 0},
                              {"type": "pause", "duration": 80},
                              {"type": "pointerUp", "button": 0}]}]}
-    return _req("POST", f"/session/{session()}/actions", acts)
+    return _req("POST", f"/session/{session()}/actions", acts, timeout=ACT_TIMEOUT)
 
 
 def swipe(x1, y1, x2, y2, dur=0.3):
     return _req("POST", f"/session/{session()}/wda/dragfromtoforduration",
-                {"fromX": x1, "fromY": y1, "toX": x2, "toY": y2, "duration": dur})
+                {"fromX": x1, "fromY": y1, "toX": x2, "toY": y2, "duration": dur},
+                timeout=ACT_TIMEOUT)
 
 
-def _actions(acts, timeout=40):
+def _actions(acts, timeout=ACT_TIMEOUT):
     return _req("POST", f"/session/{session()}/actions", {"actions": acts}, timeout=timeout)
 
 
