@@ -466,6 +466,28 @@ def back_home():
         _tap_back_arrow()
 
 
+def _tap_video_tab():
+    """切到「视频」tab：按 OCR 文字定位。
+
+    搜索结果页的 tab 顺序会变（「综合 / 视频 / 用户 / 直播 / 商品」不同词下排列不同，
+    有时根本没有直播 tab），写死的 (106,114) 会点到别的 tab 甚至点到封面区。
+    """
+    items = shot_items()
+    tab = None
+    for it in items:
+        t = (it.text or "").replace(" ", "").strip()
+        if t.startswith("视频") and len(t) <= 6 and 90 <= it.center[1] <= 155:
+            tab = it
+            break
+    if tab is not None:
+        quick.tap2(int(tab.center[0]), int(tab.center[1]))
+        log(f"已点「视频」tab {int(tab.center[0]), int(tab.center[1])}")
+    else:
+        quick.tap2(*TAB_VIDEO)
+        log("没找到「视频」tab 文字，用固定坐标兜底")
+    time.sleep(TAP_GAP + 0.1)
+
+
 def _swipe_next():
     """播放页上滑切换到下一条视频。"""
     quick.swipe2(207, 700, 207, 250, 300)
@@ -478,8 +500,7 @@ def run_once(kw):
     do_search(kw)
     escape_to_kuaishou()
 
-    quick.tap2(*TAB_VIDEO)    # 先切「视频」tab，纯封面网格
-    time.sleep(POST_OPEN + 0.4)
+    _tap_video_tab()          # 先切「视频」tab，纯封面网格（按文字定位，顺序不固定）
     GUARD.check_and_handle()
     quick.tap2(*FIRST_CARD)   # 点首条封面进播放页
     time.sleep(POST_OPEN + 0.3)
