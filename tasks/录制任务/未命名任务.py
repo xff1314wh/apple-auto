@@ -54,6 +54,8 @@ SUBMIT_WORDS = [
     "立即领取", "免费领取", "一键领取", "去领取", "领取福利", "领取优惠", "领福利", "领券", "预约好礼",
     # 方案 / 报价 / 名额留资
     "获取方案", "定制方案", "定制报价", "获取报价", "方案报价", "一键获取", "免费获取", "获取1v1", "获取名额", "预留名额",
+    # 汽车 / 房产类长句按钮（「同意并获取购车落地方案」这种整句作按钮文案的）
+    "落地方案", "获取底价", "获取购车", "获取优惠", "同意并获取", "获取资料", "预约到店",
     # 一键系列
     "一键预约", "一键咨询", "一键获取", "一键报名", "一键提交",
     # 试听 / 体验
@@ -340,6 +342,9 @@ def _fill_field(n, text, eid=None):
     if target:
         quick.click(target)
         time.sleep(LEAD_GAP)
+        # 先清空：脱敏回显的框（192****4229）直接覆盖不生效，清成占位提示后再写才进得去
+        quick.set_value(target, "")
+        time.sleep(0.12)
         resp = quick.set_value(target, text)
         if isinstance(resp, dict) and resp.get("error"):
             quick.keys(text)
@@ -650,6 +655,128 @@ def _write_textfield(f, fkind, eid, filled_fields, filled_kinds):
     filled_kinds.add(fkind)
 
 
+def _masked_phone(nodes):
+    """页面上还有脱敏电话框（192****4229）。这种号是系统带出来的历史值，
+    脚本没填过、也看不到中间四位，绝不能当"已填"拿去留资。"""
+    return any(n["type"] == "XCUIElementTypeTextField"
+               and _classify_field(n["placeholder"]) == "phone"
+               and "*" in (n["value"] or "") for n in nodes)
+
+
+def _force_phone(fields):
+    """把脱敏电话框清空重填成新号并读回校验，成功返回 True。"""
+    for f in fields:
+        if _classify_field(f["placeholder"]) != "phone":
+            continue
+        new = gen_phone()
+        _fill_field(f, new, _field_eid(f["placeholder"]))
+        time.sleep(0.35)
+        for x in _xml_nodes():
+            if x["type"] != "XCUIElementTypeTextField" or x["center"] != f["center"]:
+                continue
+            v = (x["value"] or "").strip()
+            if v.isdigit() and len(v) == 11:
+                log(f"  电话已重填成完整号 {v[:3]}****{v[-4:]}")
+                return True
+    return False
+
+
+# ——— 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项 ———
+_SELECT_HINTS = ("请选择", "请选", "选择地区", "选择门店", "选择城市", "选择车型", "选择日期")
+
+
+def _select_row(nodes):
+    """找一行「请选择xxx」的必选项，返回可点的整行坐标（没有就 None）。"""
+    txt = next((n for n in nodes
+                if n["type"] == "XCUIElementTypeStaticText"
+                and any(k in (n["name"] or "") for k in _SELECT_HINTS)
+                and "请阅读" not in (n["name"] or "")), None)
+    if txt is None:
+        return None
+    row = next((n for n in nodes if n["type"] == "XCUIElementTypeOther"
+                and abs(n["center"][1] - txt["center"][1]) <= 4
+                and n["w"] > 300 and 30 <= n["h"] <= 70), None)
+    return (row or txt)["center"]
+
+
+def _grant_location(nodes):
+    """H5 定位授权浮层（「获取你的位置信息」+ 拒绝/同意）：点同意。
+
+    同意后系统会按定位自动带出最近的店，比手动逐级选省事。
+    """
+    if not any(("位置信息" in (n["name"] or "")) or ("地理位置" in (n["name"] or ""))
+               for n in nodes):
+        return False
+    agree = next((n for n in nodes
+                  if n["type"] in ("XCUIElementTypeButton", "XCUIElementTypeStaticText")
+                  and (n["name"] or n["value"]) == "同意"), None)
+    if agree is None:
+        return False
+    log("  定位授权浮层：点同意（授权后门店按位置自动带出）")
+    quick.tap2(*agree["center"])
+    time.sleep(POST_OPEN + 0.4)
+    return True
+
+
+_LIST_TITLES = ("城市", "省份", "门店", "地区", "车型", "日期")
+
+
+def _sig(nodes):
+    """节点签名集合，用来判断"这一级新出现了什么"。"""
+    return {(n["type"], n["name"], n["center"]) for n in nodes}
+
+
+def _new_first(nodes, base):
+    """点开下拉后新出现的选项里取第一项（y 最小，同 y 取最左）。
+
+    用"相对上一级新增"认列表，不靠等间距猜：
+    不会把原页面的表单标签、底部公司名当选项，某个省只有一两个城市也能选中。
+    """
+    fresh = [n for n in nodes
+             if n["type"] == "XCUIElementTypeStaticText" and n["name"]
+             and n["name"].strip() not in _LIST_TITLES
+             and (n["type"], n["name"], n["center"]) not in base
+             and 24 <= n["h"] <= 64 and n["center"][1] > 300]
+    if not fresh:
+        return None
+    return min(fresh, key=lambda n: (n["center"][1], n["center"][0]))
+
+
+def pick_select_first(max_levels=4):
+    """点开「请选择xxx」，逐级选列表第一项（省份→城市→门店这种多级也照点）。
+
+    面板里的位置、层级数、每级几项都不写死：每级只认"这一级新冒出来的第一项"。
+    没有「请选择」类必选项的页面直接返回 False，不做任何点击。
+    """
+    nodes = _xml_nodes()
+    pos = _select_row(nodes)
+    if pos is None:
+        return False
+    base = _sig(nodes)                 # 点开之前的基线
+    log(f"  必选下拉：点开 {pos}")
+    quick.tap2(*pos)
+    time.sleep(POST_OPEN)
+    nodes = _xml_nodes()
+    if _grant_location(nodes):
+        nodes = _xml_nodes()
+        pos = _select_row(nodes)
+        if pos is None:
+            return False
+        quick.tap2(*pos)               # 授权后要再点一次才弹列表
+        time.sleep(POST_OPEN)
+        nodes = _xml_nodes()
+    for lv in range(max_levels):
+        first = _new_first(nodes, base)
+        if first is None:
+            break
+        log(f"  下拉第 {lv + 1} 级选「{first['name']}」")
+        quick.tap2(*first["center"])
+        time.sleep(POST_OPEN)
+        base = _sig(nodes)             # 本级列表成为下一级的基线
+        nodes = _xml_nodes()
+    return True
+
+
 def handle_lead():
     """通用留资表单：source 优先定位输入框 / 提交按钮，OCR 占位词兜底。
 
@@ -720,6 +847,11 @@ def handle_lead():
                 filled_keys.add((kind, "", hint))
                 log(f"  source 兜底填入（{kind}）于 {f['center']}")
 
+            # 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项
+            if _select_row(nodes) is not None:
+                pick_select_first()
+                nodes = _xml_nodes()
+
             # 收键盘，避免遮挡协议行
             quick.tap2(207, 150)
             time.sleep(LEAD_GAP)
@@ -738,9 +870,21 @@ def handle_lead():
                     log("  已勾选隐私协议")
 
             # 提交按钮：source 定位优先；封闭 WebView 按钮 source 抓不到，退回 OCR 文字定位
+            # 电话必须是完整号：脱敏的历史号一律不用
+            if _masked_phone(nodes):
+                if not _force_phone(textfields):
+                    log("  电话改不成完整号，放弃提交（不用历史脱敏号留资）")
+                    return False
+                nodes = _xml_nodes()
+
             if not filled_kinds:
                 # 一个字段都没填上还点提交，只会跳到别处或提交空表，直接退
                 log("  没填到任何字段，放弃提交，直接返回")
+                return False
+            # 必选项还是「请选择xxx」= 下拉没选上（比如该城市没有可选的店），
+            # 这种点了也会被前端校验驳回，不如放过，交给 close_ad 退出
+            if _select_row(nodes) is not None:
+                log("  必选项仍是「请选择」状态，放弃提交")
                 return False
             sub = next((n for n in nodes if n["type"] in ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeOther")
                         and any(k in (n["name"] + n["value"]) for k in SUBMIT_WORDS)), None)
