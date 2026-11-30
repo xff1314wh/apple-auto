@@ -119,7 +119,8 @@ C_CAPSULE_X = (186, 78)
 C_REWARD = (207, 514)
 # 在线聊天
 C_INPUT = (107, 826)
-C_RETURN = (361, 794)           # 键盘换行/Return = 发送
+C_RETURN = (361, 794)
+C_KB_HIDE = (207, 300)      # 会话页点消息区空白收键盘，键盘收回后发送键回到底栏           # 键盘换行/Return = 发送
 # 空结果页
 C_REFRESH = (207, 594)
 # 快手系前台 App bundleId（普通快手 + 极速版）；不在此集合即视为跳到第三方 App
@@ -393,14 +394,19 @@ _SYS_ALERT_KW = ("想使用你当前的位置", "使用你的位置", "获取你
 _ALERT_OK = ("允许", "好", "允许一次", "允许使用", "Allow", "OK", "确定")
 
 
-def grant_system_alert():
+def grant_system_alert(items=None):
     """关掉 iOS 系统弹窗（定位 / 通知）。
 
     这类 Alert 是系统的，不属于落地页正文；每点一次「去看看」进一层 H5 都会重弹一次，
     不处理会把后面的滑动、点击全挡住，表现就是"这一页怎么都不动"。
 
+    先用现成的 OCR 结果筛一遍：Alert 文案会出现在 OCR 里，没有就不去拉 source
+    （source 一次约 1.1s，整帧 OCR 约 3.3s，这个顺序能省一次 source）。
+
     :return: True 已点掉；False 找到了但点不动；None 当前没有系统弹窗。
     """
+    if not hit(items if items is not None else shot_items(), _SYS_ALERT_KW):
+        return None
     nodes = _xml_nodes() or []
     alerts = [n for n in nodes if n["type"] == "XCUIElementTypeAlert"]
     if not alerts:
@@ -415,6 +421,33 @@ def grant_system_alert():
     log(f"  系统弹窗「{blob[:22]}」→ 点「{btn['name']}」")
     quick.tap2(int(btn["center"][0]), int(btn["center"][1]))
     time.sleep(0.9)
+    return True
+
+
+_POPUP_MARKS = ("被福利砸中", "被好运砸中", "试听课程机会", "恭喜您！被福利")
+_POPUP_BTNS = ("查看详情", "立即领取", "免费领取", "立即咨询", "立即预约", "马上领取")
+
+
+def open_popup_main(items=None):
+    """落地页营销弹窗（「恭喜您！被福利砸中了」）优先点主按钮。
+
+    这类弹窗的主按钮基本都直接进广告主的咨询会话，比关掉有价值；找到主按钮就点，
+    点完让上层重新判页面。按钮找不到才交给 close_popup 的关闭逻辑。
+
+    :return: True 点过；False 有弹窗但没有可点主按钮；None 当前没有这类弹窗。
+    """
+    items = items or shot_items()
+    if not hit(items, _POPUP_MARKS):
+        return None
+    cands = [it for it in items
+             if any(k in (it.text or "") for k in _POPUP_BTNS)
+             and 380 <= it.center[1] <= 745]
+    if not cands:
+        return False
+    btn = max(cands, key=lambda i: i.center[1])   # 主按钮在弹窗底部，取最靠下的那个
+    log(f"  营销弹窗：点「{btn.text[:10]}」{btn.center}")
+    quick.tap2(int(btn.center[0]), int(btn.center[1]))
+    time.sleep(1.5)
     return True
 
 
@@ -491,6 +524,11 @@ def classify(items, nodes=None):
     # 普通广告播放页 / 广告底页：底部只有通用评论框「说点什么」，不是直播也不是咨询，
     # 按播放页处理（继续等倒计时），不要空滑上报。
     if hit(items, ["说点什么"]) or _source_hit(nodes, ["说点什么"]):
+        return "player"
+    # 顶部挂着快手倒计时胶囊（「17s后可领取1875金币」/「已成功领取」）就是广告播放页：
+    # 底下的广告推广组件常带「立即咨询」，不先认播放页就会被判成咨询页再跑一轮。
+    if any(("后可领取" in (it.text or "") or "已成功领取" in (it.text or ""))
+           and it.center[1] < 130 for it in items):
         return "player"
     # 先看是不是能填的单页留资表单：商户聚合列表页底部常挂「手机号 + 提交」，这种要填表，
     # 不能再按 aggregate 跳过（否则页面明明有输入框却什么都不做）。
@@ -582,10 +620,31 @@ def handle_chat():
     quick.tap2(*pos)
     time.sleep(LEAD_GAP)
     quick.keys(CONSULT_TEXT)
-    time.sleep(0.15)
-    quick.tap2(*C_RETURN)  # 回车发送
-    log(f"  在线咨询已发送（输入框 {pos}）：{CONSULT_TEXT}")
+    time.sleep(0.2)
+    # 先把键盘收回去：键盘弹起时整页上移，「发送」的位置跟着键盘高度变；收回去后
+    # 输入栏回到底栏固定位置，点它才是真正的发送键（C_RETURN 那个位置是「换行」）。
+    quick.tap2(*C_KB_HIDE)
+    time.sleep(0.9)
+    nodes = _xml_nodes() or []
+    send = next((n for n in nodes if (n["name"] or "").strip() in ("发送", "发送消息", "Send")), None)
+    if send is not None:
+        send_pos = send["center"]
+    else:
+        btn = hit(shot_items(), ["发送", "Send"])
+        send_pos = btn.center if btn is not None else C_RETURN
+    quick.tap2(int(send_pos[0]), int(send_pos[1]))
+    time.sleep(0.3)
+    # 发出去后输入框会回到占位符；还留着话术说明没发成功
+    tail = _xml_nodes() or []
+    box2 = next((n for n in tail
+                 if n["type"] in ("XCUIElementTypeTextView", "XCUIElementTypeTextField")
+                 and n["center"][1] > 400), None)
+    if box2 is not None and CONSULT_TEXT[:6] in (box2["value"] or ""):
+        log("  话术还留在输入框里，没发出去")
+        return False
+    log(f"  在线咨询已发送（发送键 {send_pos}）：{CONSULT_TEXT}")
     time.sleep(POST_OPEN)
+    return True
 
 
 def gen_phone():
@@ -1075,6 +1134,9 @@ def close_pay(max_tries=4):
     return False
 
 
+_PLAYER_SRC_WORDS = ("说点什么", "已成功领取", "后可领取", "后可领")
+
+
 def _on_player(items):
     """是否已回到播放页（咨询按钮变体 / 结束胶囊 / 进行胶囊任一命中）。
 
@@ -1130,104 +1192,128 @@ def handle_unknown(items, round_no, depth):
 
 
 def close_ad(max_layers=8):
-    """退出落地页 / 聊天窗 / 第三方页：纯 App 内逐层返回，退到播放页或任务中心为止。
+    """退出落地页 / 聊天窗 / 第三方页，退到播放页或任务中心为止。
 
-    不回主屏、不重拉 App（重拉影响账号权重）。返回手段优先读 WDA source 导航栏
-    back / close 按钮的真实坐标，其次 OCR 容器条 / 文字按钮，固定坐标与边缘手势兜底。
-    某手段连续两层无进展再换下一种。
+    不回主屏、不重拉 App（重拉影响账号权重）。三条提速原则：
+      1. 第三方 App 里不在别人家的页面里瞎点——最多给它 3 次机会（容器条 → 两次边缘手势）
+         就回快手，回不来直接认栽；
+      2. 快手内每一步先用 source（约 1.1s）判是否已回到播放页 / 任务中心，命中即返回，
+         不再花 3s 做整帧 OCR；OCR 只在每 3 步复核一次；
+      3. 每种返回手段只试一次，试过就标记，全试完仍没动就放弃。
+         不再按"同一种手段连续两层没进展才换"的老逻辑反复重试——那正是慢的来源。
 
-    :return: True 已回到广告链（播放页 / 任务中心）；False App 内手段穷尽仍未回链。
+    :return: True 已回到广告链（播放页 / 任务中心）；False 手段用尽仍未回链。
     """
-    method = 0  # 0 source close, 1 source back, 2 容器条, 3 胶囊×, 4 箭头, 5/6/7 手势, 8 OCR 文字
-    prev_fp = None
-    stuck = 0
-    method_uses = {}   # 同一返回手段累计次数，超过 3 次仍没退出去就换下一种
-    for _ in range(max_layers):
-        method_uses[method] = method_uses.get(method, 0) + 1
-        if method_uses[method] > 3 and method < 8:
-            log(f"  第 {method} 种返回手段已用 {method_uses[method]} 次无进展，换下一种")
-            method += 1
+    # ---- 一、先把第三方 App 甩掉 ----
+    # 快手容器里打开的外部页顶部有「返回快手」小条；点咨询直接跳到微信 / 浏览器这类
+    # 独立 App 时没有那条，手势也退不回来（微信里右滑是小程序返回，不是切 App），
+    # 只能回桌面再把快手切回前台——这是唯一可靠的路，不是重拉，只是切前台。
+    for attempt in range(3):
         cur = quick.active_bundle()
-        if cur and cur not in KUAISHOU_BUNDLES:
-            # 跳到第三方 App：不走它的导航栏解析，直接点顶部返回快手小字条 + 边缘手势退回快手系
+        if not cur or cur in KUAISHOU_BUNDLES:
+            break
+        if attempt == 0:
             log(f"  前台为第三方 App {cur}，点左上角返回快手条")
             quick.tap2(*C_BACK_KS)
-            time.sleep(POST_OPEN)
+        elif attempt == 1:
+            log(f"  仍在第三方 App {cur}，边缘右滑返回")
             quick.go_back(448)
-            time.sleep(POST_OPEN)
-            continue
-        items = shot_items()
-        if _on_player(items):
-            return True
-        if _on_center(items):
-            log("  已退到任务中心（过头），停止返回，交下一轮回链")
-            return True
-        fp = handoff.fingerprint(items)
-        if fp == prev_fp:
-            stuck += 1
-            if stuck >= 2:
-                log("  该返回手段连续两层无进展，换下一种")
-                method += 1
-                stuck = 0
         else:
-            stuck = 0
-        prev_fp = fp
+            log(f"  第三方 App {cur} 退不掉，回桌面把快手切回前台")
+            quick.press_home()
+            time.sleep(0.4)
+            quick.open_app(TASK_BUNDLE)
+            time.sleep(1.2)
+        time.sleep(0.25)
+    else:
+        if quick.active_bundle() not in KUAISHOU_BUNDLES:
+            log("  第三方 App 三次都退不出来，放弃本次返回")
+            return False
 
-        nodes = _xml_nodes()
-        back, close = _nav_buttons(nodes)
-        acted = True
-        if method == 0:
-            if close is not None:
-                quick.tap2(*close)
-                log(f"  source 关闭按钮退出 {close}")
-            else:
-                method = 1
-                acted = False
-        elif method == 1:
-            if back is not None:
-                quick.tap2(*back)
-                log(f"  source 返回箭头退出 {back}")
-            else:
-                method = 2
-                acted = False
-        elif method == 2:
-            bar = next((it for it in items
-                        if "快手极速版" in (it.text or "") and it.center[1] < 120), None)
-            if bar is not None:
-                quick.tap2(max(24, int(bar.box[0][0] + 22)), int(bar.center[1]))
-                log("  容器返回退出（快手极速版导航条）")
-            else:
-                method = 3
-                acted = False
-        elif method == 3:
-            quick.tap2(*C_CAPSULE_X)
-            log("  固定坐标胶囊 × 兜底")
-        elif method == 4:
-            quick.tap2(*C_BACK)
-            log("  固定坐标左上箭头兜底")
-        elif method == 5:
-            quick.go_back(448)
-            log("  边缘右滑手势返回（中部）")
-        elif method == 6:
-            quick.go_back(200)
-            log("  边缘右滑手势返回（上部）")
-        elif method == 7:
-            quick.go_back(600)
-            log("  边缘右滑手势返回（下部）")
-        else:
-            close_btn = hit(items, ["返回", "关闭", "完成", "跳过"])
-            if close_btn is not None:
-                quick.tap2(*[int(v) for v in close_btn.center])
-                log("  点 WebView 返回/关闭文字按钮")
-            else:
-                log("  App 内已无可用返回手段，停止空点")
-                break
+    # ---- 二、快手内逐层返回：手段用一次就作废 ----
+    tried = set()
+    for step in range(max_layers):
+        nodes = _xml_nodes() or []
+        blob = " ".join(str(n["name"] or "") for n in nodes)
+        if any(k in blob for k in _PLAYER_SRC_WORDS) and not any(k in blob for k in _CHAT_WORDS):
+            return True
+        if "领福利" in blob and "看广告得金币" in blob:
+            return True
 
-        if acted:
-            time.sleep(POST_OPEN)
+        # 导航栏真值按钮：只认可访问性名字，不做"位置猜一个"的兜底（那会把页面图标当按钮）
+        navs = [n for n in nodes
+                if n["type"] == "XCUIElementTypeButton" and n["center"][1] <= 110
+                and not any(w in (n["name"] or "") for w in _AD_ICON_WORDS)]
+        names = [(n, (n["name"] or "").lower()) for n in navs]
+        cls_ctr = next((n["center"] for n, low in names
+                        if any(w in low for w in ("close", "dismiss", "×", "关闭"))), None)
+        bck_ctr = next((n["center"] for n, low in names
+                        if any(w in low for w in ("back", "返回"))), None)
+        # iOS 导航栏最左那个按钮就是返回箭头（实测坐标 (31,70)，名字常常为空）；
+        # 只接受 x<=60 的，右边那些 380 附近的都是页面自己的图标，点了没用还会点乱
+        if bck_ctr is None:
+            bck_ctr = next((n["center"] for n in navs if n["center"][0] <= 60), None)
+
+        # source 拿不到（白屏 / 封闭 WebView）就每步都用 OCR 复核；
+        # source 能拿到时 5 步才复核一次，正常页面靠 source 就够判了
+        if not nodes or step % 5 == 4:
+            items = shot_items()
+            if _on_player(items) or _on_center(items):
+                return True
             GUARD.check_and_handle(items)
+        else:
+            items = []
 
-    # 手段穷尽后复检一次；不回主屏、不重拉 App，留待下一轮 App 内再退
+        bar = next((it for it in items
+                    if "快手极速版" in (it.text or "") and it.center[1] < 120), None)
+        bar_ctr = (max(24, int(bar.box[0][0] + 22)), int(bar.center[1])) if bar else None
+
+        acts = []
+        if cls_ctr:
+            acts.append(("close", cls_ctr, "source 关闭按钮退出"))
+        if bck_ctr:
+            acts.append(("back", bck_ctr, "source 返回箭头退出"))
+        if bar_ctr:
+            acts.append(("bar", bar_ctr, "容器返回退出（导航条左箭头）"))
+        acts += [("corner", C_BACK, "固定坐标左上箭头"),
+                 ("g448", None, "边缘右滑返回（中部）"),
+                 ("g200", None, "边缘右滑返回（上部）"),
+                 ("capsule", C_CAPSULE_X, "固定坐标胶囊 ×")]
+        pending = [(k, c, t) for k, c, t in acts if k not in tried]
+
+        if not pending:
+            # 只剩最后一招：点 WebView 里的返回 / 关闭文字
+            if "ocr" in tried:
+                log("  返回手段全部试完，页面仍没动，停止空点")
+                return False
+            tried.add("ocr")
+            items = shot_items()
+            btn = hit(items, ["返回", "关闭", "完成", "跳过"])
+            if btn is None:
+                log("  WebView 也没有返回文字按钮，停止空点")
+                return False
+            quick.tap2(*[int(v) for v in btn.center])
+            log("  点 WebView 返回/关闭文字按钮")
+            time.sleep(0.25)
+            GUARD.check_and_handle(items)
+            continue
+
+        key, ctr, label = pending[0]
+        tried.add(key)
+        if key in ("g448", "g200"):
+            quick.go_back(448 if key == "g448" else 200)
+            log("  " + label)
+        else:
+            quick.tap2(*ctr)
+            log(f"  {label} {tuple(int(v) for v in ctr)}")
+        time.sleep(0.25)
+
+    # 层数用尽：先用 source 判，判不出来再做整帧 OCR
+    nodes = _xml_nodes() or []
+    blob = " ".join(str(n["name"] or "") for n in nodes)
+    if (any(k in blob for k in _PLAYER_SRC_WORDS) and not any(k in blob for k in _CHAT_WORDS)) \
+            or ("领福利" in blob and "看广告得金币" in blob):
+        return True
     items = shot_items()
     return _on_player(items) or _on_center(items)
 
@@ -1549,13 +1635,15 @@ def run_once(round_no):
 
     # 逐层处置落地页（聚合流可能再进一层，最多 4 层）
     for depth in range(4):
-        grant_system_alert()          # 系统定位 / 通知弹窗每进一层都会重弹，先过掉
         items = shot_items()
+        grant_system_alert(items)     # 系统定位 / 通知弹窗每进一层都会重弹，先过掉
+        if open_popup_main(items):    # 营销福利弹窗：能点主按钮就点，多数直接进咨询会话
+            items = shot_items()      # 弹窗点掉了页面会变，才需要再取一帧
         GUARD.check_and_handle(items)
         nodes = _xml_nodes()
         kind = classify(items, nodes)
-        if kind == "unknown":
-            # 落地页可能还在白屏加载，短等重判一次再决定退出
+        if kind == "unknown" and len(items) < 3:
+            # 只认得出 0~2 条文字，多半还在白屏加载，短等重判一次再决定退出
             time.sleep(POLL_GAP)
             items = shot_items()
             nodes = _xml_nodes()
