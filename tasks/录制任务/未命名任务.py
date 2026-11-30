@@ -1287,6 +1287,25 @@ def claim_extra_coin(items=None):
     return True
 
 
+def _confirm_quit_by_nodes(nodes):
+    """退出流程里碰上「真的舍得离开吗」二次确认：按「忍痛离开」。
+
+    空页 / 落地页 / 直播页都可能叠这层，它盖住整屏，后面的滑动和返回全落不到页面上。
+    close_ad 每一步只有 source（没有整帧 OCR），这里只认名字正好等于确认键的 Button，
+    避免点到「退出将失去该报名机会，确认退出吗？」那行提示。
+    """
+    if not _source_hit(nodes, ["真的舍得离开", "退出将失去", "忍痛离开"]):
+        return False
+    for n in nodes:
+        name = (n["name"] or "").replace(" ", "").strip()
+        if n["type"] == "XCUIElementTypeButton" and name in _QUIT_CONFIRM_WORDS:
+            quick.tap2(*n["center"])
+            log(f"  退出确认弹窗（source）：点「{name}」")
+            time.sleep(0.3)
+            return True
+    return False
+
+
 def close_ad(max_layers=8):
     """退出落地页 / 聊天窗 / 第三方页，退到播放页或任务中心为止。
 
@@ -1338,6 +1357,9 @@ def close_ad(max_layers=8):
 
         # 挽留卡（「继续浏览」）挡在中间时，先按「仍然离开」把退出继续下去
         if _source_hit(nodes, ["继续浏览"]) and _dismiss_leave_dialog(nodes):
+            continue
+        # 「真的舍得离开吗」二次确认同样会盖住整屏，先按「忍痛离开」
+        if _confirm_quit_by_nodes(nodes):
             continue
 
         # 导航栏真值按钮：只认可访问性名字，不做"位置猜一个"的兜底（那会把页面图标当按钮）
