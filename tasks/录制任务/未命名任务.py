@@ -90,7 +90,11 @@ CONSULT_BTNS = ["立即咨询", "在线咨询", "免费咨询", "免费预约", 
                 "点击并浏览", "浏览15秒", "浏览 15 秒"]
 # 判定层专用的窄词表：只认「能点进会话」的咨询入口。
 # 不含预约（可能弹日期选择）、不含购买/浏览（那属于商品页与激励弹层）。
-CONSULT_ONLY = ["立即咨询", "在线咨询", "免费咨询", "预约咨询"]
+_DETAIL_ENDS = ["查看详情", "去看看", "立即查看", "了解更多",
+                "免费试听", "免费体验", "到店礼"]
+CONSULT_ONLY = ["立即咨询", "在线咨询", "免费咨询", "预约咨询",
+                "免费预约", "立即预约", "预约体验", "马上预约",
+                "免费申请", "在线申请", "测评申请"]
 # 直播页识别特征：source 节点词可直接命中；OCR 走 _ocr_live 加严判定。
 # 「说点什么」只是通用评论框占位，普通广告页也有，单凭它会误判成直播页并整轮空转。
 # 注意：「说点什么」是通用评论框占位，普通广告播放页也有，不能算直播特征
@@ -384,6 +388,36 @@ def _source_hit(nodes, words):
     return None
 
 
+_SYS_ALERT_KW = ("想使用你当前的位置", "使用你的位置", "获取你的位置", "允许访问",
+                 "想给您发送通知", "想要发送通知", "想访问你的")
+_ALERT_OK = ("允许", "好", "允许一次", "允许使用", "Allow", "OK", "确定")
+
+
+def grant_system_alert():
+    """关掉 iOS 系统弹窗（定位 / 通知）。
+
+    这类 Alert 是系统的，不属于落地页正文；每点一次「去看看」进一层 H5 都会重弹一次，
+    不处理会把后面的滑动、点击全挡住，表现就是"这一页怎么都不动"。
+
+    :return: True 已点掉；False 找到了但点不动；None 当前没有系统弹窗。
+    """
+    nodes = _xml_nodes() or []
+    alerts = [n for n in nodes if n["type"] == "XCUIElementTypeAlert"]
+    if not alerts:
+        return None
+    blob = " ".join(str(n["name"] or "") for n in alerts)
+    if not any(k in blob for k in _SYS_ALERT_KW):
+        return None
+    btn = next((n for n in nodes
+                if n["type"] == "XCUIElementTypeButton" and (n["name"] or "") in _ALERT_OK), None)
+    if btn is None:
+        return False
+    log(f"  系统弹窗「{blob[:22]}」→ 点「{btn['name']}」")
+    quick.tap2(int(btn["center"][0]), int(btn["center"][1]))
+    time.sleep(0.9)
+    return True
+
+
 def _is_aggregate_list(nodes=None):
     """source 层识别商户聚合流：多条评价 / 多个评分即视为商户列表，不当单页表单填底部框。"""
     if nodes is None:
@@ -415,7 +449,9 @@ _LEAD_WORDS = ["立即免费领取", "预约好礼", "请填写联系方式", "�
                "定制方案", "获取1v1", "隐私保护协议", "意向城市",
                "期望的诊疗城市", "预算范围"]
 _CHAT_WORDS = ["你已进入服务咨询会话", "可详细描述您的问题", "在线中", "输入消息",
-               "请输入消息", "请输入您想咨询", "请输入您的问题", "咨询客服", "在线客服"]
+               "请输入消息", "请输入您想咨询", "请输入您的问题", "咨询客服", "在线客服",
+               # 百度系 / 医美系会话页常写「在线老师」+「请您输入」+「发送」
+               "在线老师", "请您输入", "在线咨询会话"]
 _PHONE_WORDS = ["打电话", "拨打电话", "电话咨询"]
 _EMPTY_WORDS = ["未能匹配", "没有找到", "暂无匹配", "暂无结果", "无匹配结果"]
 
@@ -460,24 +496,23 @@ def classify(items, nodes=None):
     # 不能再按 aggregate 跳过（否则页面明明有输入框却什么都不做）。
     if _is_lead_form(nodes, items) or hit(items, _LEAD_WORDS) or _source_hit(nodes, _LEAD_WORDS):
         return "lead"
-    if _is_aggregate_list(nodes) or _source_hit(nodes, AGGREGATE_WORDS) or hit(items, AGGREGATE_WORDS):
+    # 一屏挂多个卡片入口（去看看 / 查看详情 / 了解更多）才是列表页；
+    # 只有单个入口的是某张卡片的详情页，往下走按咨询 / 表单判。
+    if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 2:
+        return "aggregate"
+    if hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
+        return "consult"
+    # 只认结构（多条评价 / 多个评分）；「商户」「倾情推荐」「立即领取」这类文案
+    # 在单张卡片的详情页里也有，按词表判会把详情页当成列表页去乱点。
+    if _is_aggregate_list(nodes):
         return "aggregate"
     # 任务中心（常叠一层翻倍/奖励弹层）：别落进 unknown 去空滑上报
     if hit(items, ["看广告得金币"]) and hit(items, ["领福利"]):
         return "center"
-    # 列表型落地页：每张卡片各挂一个「查看详情 / 了解更多」，正文还常写「有人拨打电话
-    # 咨询问题」。这类要先点进详情页看有没有咨询 / 表单入口，不能因为出现「拨打电话」
-    # 就判成电话页空滑过去（教育、医美、家装投流页基本都是这个结构）。
-    if hit(items, ["查看详情"]) or sum(1 for it in items if "了解更多" in (it.text or "")) >= 2:
-        return "aggregate"
     if hit(items, _PHONE_WORDS) or _source_hit(nodes, _PHONE_WORDS):
         return "phone"
     if hit(items, _EMPTY_WORDS) or _source_hit(nodes, _EMPTY_WORDS):
         return "empty"
-    # 转化条上的咨询入口：以前只认「立即咨询」并返回 player（不点），
-    # 于是挂着「在线咨询」的落地页落到 unknown，去空滑上报。
-    if hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
-        return "consult"
     return "unknown"
 
 
@@ -1198,7 +1233,7 @@ def close_ad(max_layers=8):
 
 
 # 聚合页随机点击要绕开的按钮 / 表单 / 导航类文案
-_AGG_AVOID = ["去看看", "立即领取", "领福利", "已领取", "返回", "关闭", "跳过", "下载",
+_AGG_AVOID = ["立即领取", "领福利", "已领取", "返回", "关闭", "跳过", "下载",
               "立即下载", "打开", "立即打开", "查看更多", "查看详情", "同意并提交", "提交",
               "获取验证码", "免费试听", "到店礼", "去购买", "立即抢购", "领券", "预约",
               # 商品类一律不点：点进去就是商品详情 / 下单收银台，有付款风险
@@ -1216,12 +1251,14 @@ def tap_in_aggregate(items):
 
     :return: True 已点击；False 没有可用候选（页面只有按钮 / 导航）。
     """
-    # 卡片主按钮就是「查看详情」时优先点它：进详情页才有机会看到咨询 / 表单入口，
-    # 随机点卡片标题容易点到无关内容。
-    btn = next((it for it in items if "查看详情" in (it.text or "")
-                and 40 <= it.center[0] <= 380 and 200 <= it.center[1] <= 1150), None)
-    if btn is not None:
-        log(f"  列表页点「查看详情」{btn.center}")
+    # 卡片上的行动按钮（查看详情 / 去看看 / 了解更多）优先点：进详情页才有机会看到
+    # 咨询 / 表单入口，随机点卡片标题容易点到无关内容。取屏幕最靠上的一个。
+    ends = [it for it in items
+            if any(k in (it.text or "") for k in _DETAIL_ENDS)
+            and 40 <= it.center[0] <= 390 and 200 <= it.center[1] <= 1150]
+    if ends:
+        btn = min(ends, key=lambda i: i.center[1])
+        log(f"  列表页点「{btn.text[:12]}」{btn.center}")
         quick.tap2(int(btn.center[0]), int(btn.center[1]))
         time.sleep(random.uniform(0.5, 0.9))
         return True
@@ -1512,6 +1549,7 @@ def run_once(round_no):
 
     # 逐层处置落地页（聚合流可能再进一层，最多 4 层）
     for depth in range(4):
+        grant_system_alert()          # 系统定位 / 通知弹窗每进一层都会重弹，先过掉
         items = shot_items()
         GUARD.check_and_handle(items)
         nodes = _xml_nodes()
