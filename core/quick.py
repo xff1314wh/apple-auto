@@ -10,13 +10,23 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8100"
-ACT_TIMEOUT = 8          # 点击 / 手势超时（秒）：正常 1~2s 就回，卡住也只等 8s 而不是 40s
-MJPEG_PORT = 9100          # WDA 内置 MJPEG 屏幕流端口（设备端持续推 JPEG）
-UDID = "00008030-001E44DE02D0802E"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
-SID_FILE = os.path.join(DATA, "wda_sid.txt")
+
+# ---- 多设备槽位 ----
+# 单机运行时这些环境变量都不存在，全部落到下面的默认值，行为与以前完全一致。
+# 多开时由启动器（tasks/通用/multi_run.py）或 GUI 给每个任务子进程注入一套，
+# 每台手机因此拥有独立的 WDA 端口、UDID 和 session 文件，互不覆盖 session。
+SLOT = os.environ.get("WDA_SLOT", "").strip()
+BASE = os.environ.get("WDA_BASE", "").strip() or "http://127.0.0.1:8100"
+UDID = os.environ.get("WDA_UDID", "").strip() or "00008030-001E44DE02D0802E"
+MJPEG_PORT = int(os.environ.get("WDA_MJPEG_PORT", "").strip() or "9100")
+ACT_TIMEOUT = 8          # 点击 / 手势超时（秒）：正常 1~2s 就回，卡住也只等 8s 而不是 40s
+
+# session 文件按本地端口分家：两台手机各写各的，否则第二个建 session 会顶掉第一个，
+# 两边不停 invalid session 重建，直接把两台都拖死。8100 沿用旧文件名保持兼容。
+_PORT_TAG = BASE.rstrip("/").rsplit(":", 1)[-1] or "8100"
+SID_FILE = os.path.join(DATA, "wda_sid.txt" if _PORT_TAG == "8100" else f"wda_sid_{_PORT_TAG}.txt")
 
 os.makedirs(os.path.join(DATA, "shots"), exist_ok=True)
 

@@ -5,9 +5,12 @@ __pycache__/
 
 # 运行时产物（每次运行会变，不上传）
 data/wda_sid.txt
+data/wda_sid_*.txt
 data/shots/
 data/logs/
 data/materials/
+# 设备绑定表：含本机 UDID，属于本地环境（丢了会自动重建）
+data/devices.json
 
 # 安装包：本地保留备用，不上传仓库
 setup/installers/
