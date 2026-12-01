@@ -614,16 +614,24 @@ def _landing_cta(items):
     return any(any(k in (it.text or "") for k in _DETAIL_ENDS) for it in items)
 
 
-def _is_capsule_text(t):
-    """胶囊文案有两种写法：「17s后可领取1875金币」和「16s后领取观看福利」。
+_CAPSULE_COUNT_RE = re.compile(r"\d+\s*(?:s|S|秒)")
 
-    只认前半句会把后者整条漏掉，播放页就被判成落地页，暂停弹窗也就没人点。
+
+def _is_capsule_text(t):
+    """胶囊文案有四种写法：「17s后可领取1875金币」「16s后领取观看福利」
+    「5s后可领取福利」（不带金币数）、以及结算后的「已成功领取福利」。
+
+    「后可领取 / 后领取」只覆盖前两种，不带金币数的那条会整条漏掉；
+    只认「已成功领取」又会漏掉播放中的那条，所以两种都收。
     """
     t = (t or "").replace(" ", "")
     if not t:
         return False
-    # 识别结果常把「已成功领取」的头一个字漏掉，只认「已成功领取」会整条判空
-    return ("成功领取" in t) or ("后领取" in t) or ("后可领取" in t)
+    # 识别结果常把「已成功领取」的头一个字漏掉，所以只认「成功领取」
+    if "成功领取" in t or "已领取" in t or "可领取" in t:
+        return True
+    # 有倒计时也认：数字 + s/秒，并要求带「领取 / 福利」，免得把视频里的时间码当胶囊
+    return bool(_CAPSULE_COUNT_RE.search(t)) and ("领取" in t or "福利" in t)
 
 
 def _capsule_zone_text():
