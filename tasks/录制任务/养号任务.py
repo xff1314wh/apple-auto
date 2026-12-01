@@ -100,6 +100,7 @@ COMMENT_POOL = [
 S_ICON = (380, 55)            # 发现页右上搜索图标
 S_BOX = (250, 60)             # 搜索框
 S_BTN = (380, 60)             # 键盘上方「搜索」按钮
+TAB_HOME = (43, 840)          # 底部「首页」固定位，OCR 认不出底部栏时兜底
 TAB_VIDEO = (106, 114)        # 搜索结果「视频」tab（纯封面网格）
 FIRST_CARD = (110, 330)       # 视频tab首条封面，点进播放页
 # 播放页互动栏
@@ -374,7 +375,7 @@ def prepare():
     log(f"准备：冷启动 {KUAISHOU_BUNDLE}")
     quick.ensure_session()
     quick.open_app(KUAISHOU_BUNDLE, clean=True)
-    time.sleep(2.5)                  # 冷启动起稳
+    time.sleep(4.0)                  # 冷启动起稳：首帧底部栏常还没渲染，等够再进流程，避免误判后重拉
     quick.ensure_session()           # App 被杀后旧会话失效，必须重建
     time.sleep(1.0)
     GUARD.check_and_handle(shot_items())   # 关开屏 / 运营弹窗
@@ -410,6 +411,12 @@ def _pick_suggestion(items, kw):
     return random.choice(cands) if cands else None
 
 
+def _at_search(items):
+    """是否真到了搜索页：快手的输入框在 WebView 里，source 拿不到 TextField，只能靠文字判。"""
+    txt = " ".join((it.text or "") for it in items)
+    return any(k in txt for k in ("历史搜索", "猜你想搜", "热搜", "大家都在搜", "搜索发现"))
+
+
 def _search_state(items, kw):
     """result 已在结果页 / suggest 在搜索建议页 / none 搜索页都没打开。"""
     txt = " ".join((it.text or "") for it in items)
@@ -427,9 +434,20 @@ def do_search(kw):
     以前不校验：搜索图标点空后脚本照样往下走，会在首页信息流里干等 30 秒。
     """
     for attempt in range(3):
-        back_home()
-        quick.tap2(*S_ICON)
-        time.sleep(POST_OPEN + 0.2)
+        if attempt == 2:
+            back_home()                  # 前两次就在当前页点（每个 tab 顶部都有搜索图标），最后一次才回首页兜底
+            time.sleep(0.5)
+        opened = _at_search(shot_items())   # 已经在搜索页就别再点图标（会点到「搜索」按钮直接搜空词）
+        for _ in range(0 if opened else 2):
+            quick.tap2(*S_ICON)
+            time.sleep(0.6)
+            if _at_search(shot_items()):
+                opened = True
+                break
+            log("搜索页没打开，再点一次搜索图标")
+        if not opened:
+            log(f"第 {attempt + 1} 次进不了搜索页，重试")
+            continue
         GUARD.check_and_handle()
         quick.tap2(*S_BOX)
         time.sleep(TAP_GAP)
@@ -542,12 +560,18 @@ def back_home():
     if home is not None:
         quick.tap2(int(home.center[0]), int(home.center[1]))
         time.sleep(TAP_GAP)
-    else:
-        # 没有底部 tab 栏（直播页 / 全屏页）：回主屏重新拉起
-        quick.press_home()
-        time.sleep(POST_OPEN)
-        quick.open_app(KUAISHOU_BUNDLE)
-        time.sleep(POST_OPEN + 0.5)
+        return
+    if quick.active_bundle() == KUAISHOU_BUNDLE:
+        # 还在快手内、只是这一帧没认出底部栏（首帧常是加载态）：点固定「首页」位，
+        # 绝不能走回主屏重拉 —— 那等于把 App 再启动一次，日志里就是连着两次开 App。
+        quick.tap2(*TAB_HOME)
+        time.sleep(TAP_GAP)
+        return
+    # 真掉到别家 App / 桌面了才回主屏重拉
+    quick.press_home()
+    time.sleep(POST_OPEN)
+    quick.open_app(KUAISHOU_BUNDLE)
+    time.sleep(POST_OPEN + 0.5)
 
 
 def _tap_video_tab():
@@ -673,6 +697,7 @@ def _keyword_pool():
 
 
 def main():
+    global KUAISHOU_BUNDLE
     _apply_cli()
     log(f"=== {TASK_NAME} 启动（Ctrl+C 停止）===")
     log(f"点赞概率 {LIKE_PROB}｜评论概率 {COMMENT_PROB}｜每词看 {SWIPE_VIDEOS} 条｜词数 {len(KEYWORDS or DEFAULT_KEYWORDS)}")
@@ -687,6 +712,10 @@ def main():
 
     # 单跑时人已经在快手/极速版里，就别再杀一遍拉起来（会把手机踢回桌面）；
     # 只有组合按时间跑（步间清过后台）或当前前台不是目标平台时才归位。
+    cur = quick.active_bundle()
+    if cur in KUAISHOU_BUNDLES and cur != KUAISHOU_BUNDLE:
+        log(f"当前前台是 {cur}，跟随它（参数给的是 {KUAISHOU_BUNDLE}）")
+        KUAISHOU_BUNDLE = cur
     if MINUTES > 0 or quick.active_bundle() != KUAISHOU_BUNDLE:
         prepare()
     deadline = 0.0

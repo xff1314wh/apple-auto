@@ -612,6 +612,38 @@ def _has_countdown_capsule(items):
                and it.center[1] < 130 for it in items)
 
 
+RESUME_WORDS = ["继续观看", "继续播放", "点击继续"]
+
+
+def _capsule_item(items):
+    """取顶部那条倒计时胶囊本身（要它的 box 来算 × 的位置）。"""
+    for it in items:
+        t = (it.text or "").replace(" ", "")
+        if ("后可领取" in t or "已成功领取" in t) and it.center[1] < 130:
+            return it
+    return None
+
+
+def _capsule_close_pos(it):
+    """胶囊 × 的真实位置：整条文字右边缘往里收，写死坐标在胶囊变短/换行时会点偏。"""
+    xs = [p[0] for p in (it.box or [])]
+    if xs:
+        return max(xs) - 10, it.center[1]
+    return it.center[0] + 40, it.center[1]
+
+
+def _resume_play(items=None):
+    """播放被暂停会弹「继续观看」：不点掉它，倒计时永远不走，白等满上限。"""
+    items = items if items is not None else shot_items()
+    btn = hit(items, RESUME_WORDS)
+    if btn is None:
+        return False
+    quick.tap2(int(btn.center[0]), int(btn.center[1]))
+    time.sleep(POST_OPEN)
+    log("  点到「继续观看」，已恢复播放")
+    return True
+
+
 def _countdown_done(items):
     """倒计时是否结束：顶部胶囊变「已成功领取」。
 
@@ -649,6 +681,9 @@ def wait_countdown(max_wait=None):
     items = shot_items()
     frames = 0
     while time.time() < deadline:
+        if _resume_play(items):
+            items = shot_items()
+            continue
         if _countdown_done(items):
             log("  倒计时已结束")
             return True
@@ -1830,8 +1865,20 @@ def ensure_chain():
 
 
 def next_ad():
-    """播放页 → 胶囊 × → 领取奖励，进入下一条广告。"""
-    quick.tap2(*C_CAPSULE_X)
+    """播放页 → 胶囊 × → 领取奖励，进入下一条广告。
+
+    胶囊被视频画面遮住时 OCR 读不到，原来直接点写死的 C_CAPSULE_X 会落在画面中央，
+    把播放点成暂停并弹出「继续观看」。识别不到就不点，让调用方去恢复/跳过。
+    """
+    items = shot_items()
+    if _resume_play(items):
+        items = shot_items()
+    cap = _capsule_item(items)
+    if cap is None:
+        log("  没识别到倒计时胶囊，不盲点，避免把播放点成暂停")
+        return
+    x, y = _capsule_close_pos(cap)
+    quick.tap2(int(x), int(y))
     time.sleep(POST_OPEN)
     items = shot_items()
     GUARD.check_and_handle(items)
