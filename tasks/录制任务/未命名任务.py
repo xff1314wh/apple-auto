@@ -65,7 +65,67 @@ SUBMIT_WORDS = [
     "免费试听", "申请试听", "免费体验", "立即体验",
 ]
 # 真正的提交/确认类：表单填完后优先点它，别去点旁边的「获取验证码」
-_COMMIT_STRICT = ["提交", "确认提交", "立即提交", "确定", "确认", "下一步"]
+_COMMIT_STRICT = ["提交", "确认提交", "立即提交", "确定", "确认", "下一步",
+                  # 留资表单底部的「获取××方案」就是提交动作，必须放进严格组：
+                  # 否则同一屏既有「获取验证码」时，宽词表会先命中验证码，表格提交不出去
+                  "获取方案", "定制方案", "获取1v1", "获取报价", "获取底价",
+                  "获取名额", "落地方案", "获取资料", "获取优惠"]
+
+# 「获取××方案」太长、行业变体太多（获取1v1定制方案 / 免费领专属报价 / 获取爱牙方案），
+# 词表列不完，用动词 + 宾语组合兜底。
+_CTA_ACT = ("获取", "领取", "免费领", "一键", "立即获取", "立即领取", "预约", "申请")
+_CTA_NOUN = ("方案", "报价", "底价", "名额", "资料", "定制")
+_CTA_SKIP = ("验证码", "下载", "安装")
+
+
+def _is_lead_cta(t):
+    """是不是「获取××方案」这类提交按钮。
+
+    长度卡 22 字：这类按钮文案短，卡的目的是别命中正文里的长句说明。
+    """
+    t = (t or "").strip()
+    if not t or len(t) > 22:
+        return False
+    if any(k in t for k in _CTA_SKIP):
+        return False
+    return any(a in t for a in _CTA_ACT) and any(n in t for n in _CTA_NOUN)
+
+
+def _find_submit_node(nodes):
+    """source 轨定位提交按钮：严格组 → 组合判据 → 宽词表，全程排除验证码按钮。"""
+    types = ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeOther")
+    cand = []
+    for n in (nodes or []):
+        if n["type"] not in types:
+            continue
+        t = (n.get("name") or "") + " " + (n.get("value") or "")
+        if any(k in t for k in _CTA_SKIP):
+            continue
+        cand.append((n, t))
+    for pick in (lambda t: any(k in t for k in _COMMIT_STRICT),
+                 _is_lead_cta,
+                 lambda t: any(k in t for k in SUBMIT_WORDS)):
+        for n, t in cand:
+            if pick(t):
+                return n
+    return None
+
+
+def _hit_submit(items):
+    """OCR 轨同上：严格组 → 组合判据 → 宽词表，排除验证码。"""
+    cand = []
+    for it in (items or []):
+        t = it.text or ""
+        if any(k in t for k in _CTA_SKIP):
+            continue
+        cand.append((it, t))
+    for pick in (lambda t: any(k in t for k in _COMMIT_STRICT),
+                 _is_lead_cta,
+                 lambda t: any(k in t for k in SUBMIT_WORDS)):
+        for it, t in cand:
+            if pick(t):
+                return it
+    return None
 
 # 验证码按钮靠「动词 + 名词」组合定位，不用完整短语：OCR 常把「获取验证码」拆成
 # 「获取」「验证码」两行，完整短语就永远匹配不到。
@@ -1300,12 +1360,7 @@ def handle_lead():
             if _select_row(nodes) is not None:
                 log("  必选项仍是「请选择」状态，放弃提交")
                 return False
-            _btn_types = ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeOther")
-            sub = next((n for n in nodes if n["type"] in _btn_types
-                        and any(k in (n["name"] + n["value"]) for k in _COMMIT_STRICT)), None)
-            if sub is None:
-                sub = next((n for n in nodes if n["type"] in _btn_types
-                            and any(k in (n["name"] + n["value"]) for k in SUBMIT_WORDS)), None)
+            sub = _find_submit_node(nodes)
             if sub is not None:
                 quick.tap2(*sub["center"])
                 log("  已点提交（source 定位），立即返回")
@@ -1317,7 +1372,7 @@ def handle_lead():
                 log("  已点「获取验证码」（拆行/变体兜底），立即返回")
                 time.sleep(TAP_GAP)
                 return
-            btn = hit(items, _COMMIT_STRICT) or hit(items, SUBMIT_WORDS)
+            btn = _hit_submit(items)
             if btn:
                 quick.tap2(*[int(v) for v in btn.center])
                 log("  已点提交（OCR 兜底定位），立即返回")
@@ -1360,10 +1415,10 @@ def handle_lead():
             if not filled_kinds:
                 log("  没填到任何字段，放弃提交，直接返回")
                 return False
-            btn = hit(items, _COMMIT_STRICT) or hit(items, SUBMIT_WORDS)
+            btn = _hit_submit(items)
             if btn:
                 quick.tap2(*[int(v) for v in btn.center])
-                log("  已点提交 / 发送验证码，立即返回")
+                log("  已点提交（OCR 兜底定位），立即返回")
                 time.sleep(TAP_GAP)
                 return
             code_pos = _find_code_btn(items, nodes)
