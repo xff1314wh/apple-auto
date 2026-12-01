@@ -545,6 +545,11 @@ def classify(items, nodes=None):
     # 不先认出来，底部那行「免费咨询预约」会把它判成 consult，暂停弹窗永远没人点。
     if hit(items, RESUME_WORDS) is not None:
         return "player"
+    # 胶囊被视频大字压住时整帧读不到，光靠 OCR 会把这页判成 consult；
+    # 只在"长得像播放页"时多认一次顶部条，避免给每页都加一次 OCR。
+    if not _has_countdown_capsule(items) and _looks_like_player(items):
+        if _is_capsule_text(_capsule_zone_text()):
+            return "player"
     # 收银台 / 下单浮层优先级最高：任何交互都可能触发付款
     if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
         return "pay"
@@ -615,7 +620,37 @@ def _is_capsule_text(t):
     t = (t or "").replace(" ", "")
     if not t:
         return False
-    return ("已成功领取" in t) or ("后领取" in t) or ("后可领取" in t)
+    # 识别结果常把「已成功领取」的头一个字漏掉，只认「已成功领取」会整条判空
+    return ("成功领取" in t) or ("后领取" in t) or ("后可领取" in t)
+
+
+def _capsule_zone_text():
+    """单独识别屏幕顶部胶囊条（y 4.5%~12.5%、左侧 60% 宽）。
+
+    全屏 OCR 会把胶囊和视频顶部的大字标题合并/吞掉，这一块裁出来放大两倍还能读出来。
+    """
+    import io as _io
+    from PIL import Image
+    data, err = quick.shot_bytes()
+    if err or not data:
+        return ""
+    try:
+        im = Image.open(_io.BytesIO(data))
+        w, h = im.size
+        crop = im.crop((0, int(h * 0.045), int(w * 0.60), int(h * 0.125)))
+        crop = crop.resize((crop.width * 2, crop.height * 2))
+        buf = _io.BytesIO()
+        crop.save(buf, format="PNG")
+        return " ".join(it.text or "" for it in ocr_mod.recognize(buf.getvalue()))
+    except Exception:
+        return ""
+
+
+def _looks_like_player(items):
+    """疑似播放页：底部有广告落地条（AD 角标 / 了解详情）且没有导航栏。"""
+    if hit(items, ["任务中心", "金币商城"]) is not None:
+        return False
+    return hit(items, ["AD", "广告"]) is not None or hit(items, _DETAIL_ENDS) is not None
 
 
 def _has_countdown_capsule(items):
@@ -627,6 +662,8 @@ def _has_countdown_capsule(items):
 
 
 RESUME_WORDS = ["继续观看", "继续播放", "点击继续"]
+_CAPSULE_X_CANDIDATES = (151, 270)   # 胶囊文字长短不同，× 落在这两个位置之一（实测）
+CAPSULE_Y = 78
 RESUME_HOLD = 10.0     # 恢复播放后先让倒计时重新走这么久，再去关胶囊，别刚恢复就掐掉
 
 
@@ -636,6 +673,28 @@ def _capsule_item(items):
         if _is_capsule_text(it.text) and it.center[1] < 130:
             return it
     return None
+
+
+def _page_key(items):
+    return "|".join((it.text or "")[:12] for it in items[:6])
+
+
+def _capsule_tap_fallback(items):
+    """胶囊被视频顶部大字压住、整帧 OCR 读不到时：在顶部文字带试两个 × 位置。
+
+    y≈78 在文字带上，点不中也不会落到画面中央，不会把播放点成暂停弹「继续观看」。
+    上滑这条路在这类广告页实测无效，别用。
+    """
+    key = _page_key(items)
+    for x in _CAPSULE_X_CANDIDATES:
+        quick.tap2(int(x), CAPSULE_Y)
+        time.sleep(POST_OPEN + 0.4)
+        after = shot_items()
+        if _page_key(after) != key:
+            log(f"  胶囊读不到，点顶部 ({x},{CAPSULE_Y}) 生效，页面已切换")
+            return True
+    log("  顶部两个候选位都没生效，本条不再硬试")
+    return False
 
 
 def _capsule_close_pos(it):
@@ -701,6 +760,14 @@ def wait_countdown(max_wait=None):
         if _countdown_done(items):
             log("  倒计时已结束")
             return True
+        if not _has_countdown_capsule(items):
+            # 全帧读不到胶囊（被视频大字压住）时补一次顶部条识别，否则只能空等到超时
+            zone = _capsule_zone_text()
+            if "成功领取" in zone:
+                log(f"  倒计时已结束（顶部条：{zone[:18]}）")
+                return True
+            if _is_capsule_text(zone):
+                frames = 0        # 胶囊确实还在，只是整帧没读到，继续等
         frames += 1
         if frames >= 2 and not _has_countdown_capsule(items):
             log("  两帧都没有倒计时胶囊，当前不是播放页，停止等待")
@@ -1838,8 +1905,17 @@ def handle_center():
         quick.tap2(*pos)
         log(f"  任务中心：已点领福利 {pos}")
     else:
-        quick.tap2(*C_WELFARE)
-        log("  任务中心：未定位到领福利，兜底固定坐标点领福利")
+        # 找不到按钮时绝不能按固定坐标盲点：任务中心一改版，(362,483) 正好落在底部
+        # 发布按钮上，一点就进拍摄页（实测第 1 轮就是这样整轮废掉的）。
+        quick.swipe(207, 700, 207, 320, 0.3)
+        time.sleep(POST_OPEN)
+        items2 = shot_items()
+        btn2 = next((it for it in items2 if "领福利" in (it.text or "")), None)
+        if btn2 is not None:
+            quick.tap2(int(btn2.center[0]), int(btn2.center[1]))
+            log(f"  任务中心：滑动后找到领福利 ({int(btn2.center[0])},{int(btn2.center[1])})")
+        else:
+            log("  任务中心：找不到「领福利」，不乱点")
     time.sleep(POST_OPEN)
 
 
@@ -1891,7 +1967,8 @@ def next_ad():
         items = shot_items()
     cap = _capsule_item(items)
     if cap is None:
-        log("  没识别到倒计时胶囊，不盲点，避免把播放点成暂停")
+        log("  没识别到倒计时胶囊（多半被视频大字挡住），按顶部候选位试关")
+        _capsule_tap_fallback(items)
         return
     x, y = _capsule_close_pos(cap)
     quick.tap2(int(x), int(y))
