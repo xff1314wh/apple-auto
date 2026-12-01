@@ -1967,6 +1967,10 @@ def next_ad():
         items = shot_items()
     cap = _capsule_item(items)
     if cap is None:
+        if not _looks_like_player(items):
+            # 收益页 / 任务中心这类页也会走到这里，盲目点顶部会点出别的页面
+            log("  当前页不像播放页，不做顶部候选位尝试")
+            return
         log("  没识别到倒计时胶囊（多半被视频大字挡住），按顶部候选位试关")
         _capsule_tap_fallback(items)
         return
