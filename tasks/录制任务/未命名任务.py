@@ -178,8 +178,8 @@ ISSUES = [
      "points": [{"action": "tap", "x": 140, "y": 517, "label": "不允许"}],
      "max_rounds": 2, "note": "WebView 定位授权，点不允许拒绝"},
     {"name": "再看1个金币弹窗", "keywords": ["再看1个", "再看一个"],
-     "points": [{"action": "tap", "x": 319, "y": 352, "label": "关闭弹窗"}],
-     "max_rounds": 2, "note": "看完广告后的激励挽留浮层，只有原生 × (319,352) 关得掉；点领取奖励会跳落地页"},
+     "points": [{"action": "tap", "x": 208, "y": 515, "label": "领取奖励接下一"}],
+     "max_rounds": 1, "note": "「再看1个·最高领3000金币」浮层：点「领取奖励」接住下一条广告；点 × 会回任务中心断链"},
 ]
 GUARD = IssueGuard(ISSUES, quick, ocr_mod=ocr_mod, checker_mod=checker_mod,
                    post_action_sleep=0.1, recheck_gap=0.1)
@@ -716,8 +716,6 @@ RESUME_WORDS = ["继续观看", "继续播放", "点击继续"]
 _CAPSULE_X_CANDIDATES = (151, 270)   # 胶囊文字长短不同，× 落在这两个位置之一（实测）
 CAPSULE_Y = 78
 RESUME_HOLD = 10.0     # 恢复播放后先让倒计时重新走这么久，再去关胶囊，别刚恢复就掐掉
-# 「再看1个 · 最高领3000金币」挽留浮层的关闭按钮：原生控件 40×40，实测中心 (319,352)。
-# 这层浮层点「领取奖励」会跳落地咨询页，点遮罩/返回/右滑都关不掉，只有这个 × 有用。
 # 直播间「主播新人券」红包弹窗：模态层，它在的时候任何点击都被吃掉（右上角 ×、
 # 弹窗自己的 ×、底部按钮全无反应）。实测 (207,606) 是它 × 的响应区，(207,625) 是备位。
 C_LIVE_PROMO_X = (207, 606)
@@ -727,7 +725,11 @@ LIVE_PROMO_WORDS = ["主播新人券", "新人券", "领取后自动关注"]
 # (30,46) 是备位。右上角 name='退出直播' 那个按钮坐标点击四个位置全点不动，不用它。
 LIVE_BACK_POINTS = ((32, 41), (30, 46))
 
-C_WATCH_PROMO_CLOSE = (319, 352)
+# 「再看1个 · 最高领3000金币」浮层：**别点它的 ×**。实测 × 会把浮层连同广告一起关掉、
+# 直接掉回任务中心，广告链断在这里。要点「领取奖励」——领完这条才接得上下一条广告，
+# 它打开的往往就是下一条咨询类广告的落地页。
+C_WATCH_PROMO_REWARD = (208, 515)
+C_WATCH_PROMO_CLOSE = (319, 352)   # 仅当领取奖励无效时兜底
 WATCH_PROMO_WORDS = ["再看1个", "再看一个"]
 
 
@@ -2051,12 +2053,13 @@ def next_ad():
             log(f"  胶囊整帧读不到，用 source 的「{src_cap['text']}」点 × ({px},{py})")
             quick.tap2(px, py)
             time.sleep(POST_OPEN + 0.5)
-            # 结算态胶囊点 × 会弹「再看1个」挽留浮层，就地关掉，别留给下一轮
+            # 结算态胶囊点 × 会弹「再看1个」浮层。这里绝不能点它的 ×：× 会把浮层和广告
+            # 一起关掉、直接掉回任务中心，链就断在这。点「领取奖励」领完这条再看下一条。
             after = shot_items()
             if hit(after, WATCH_PROMO_WORDS) is not None:
-                log(f"  弹出「再看1个」挽留浮层，点 × {C_WATCH_PROMO_CLOSE}")
-                quick.tap2(*C_WATCH_PROMO_CLOSE)
-                time.sleep(POST_OPEN + 0.6)
+                log(f"  弹出「再看1个」浮层，点「领取奖励」接下一 {C_WATCH_PROMO_REWARD}")
+                quick.tap2(*C_WATCH_PROMO_REWARD)
+                time.sleep(POST_OPEN + 0.8)
             return
         if not _looks_like_player(items):
             # 收益页 / 任务中心这类页也会走到这里，盲目点顶部会点出别的页面
