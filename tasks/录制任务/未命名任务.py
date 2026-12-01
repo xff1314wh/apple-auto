@@ -613,6 +613,7 @@ def _has_countdown_capsule(items):
 
 
 RESUME_WORDS = ["继续观看", "继续播放", "点击继续"]
+RESUME_HOLD = 10.0     # 恢复播放后先让倒计时重新走这么久，再去关胶囊，别刚恢复就掐掉
 
 
 def _capsule_item(items):
@@ -1872,6 +1873,8 @@ def next_ad():
     """
     items = shot_items()
     if _resume_play(items):
+        log(f"  刚恢复播放，先把倒计时放 {RESUME_HOLD:g} 秒再关胶囊")
+        time.sleep(RESUME_HOLD)
         items = shot_items()
     cap = _capsule_item(items)
     if cap is None:
