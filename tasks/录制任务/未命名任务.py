@@ -541,6 +541,10 @@ def classify(items, nodes=None):
     # 让整页被判成收银台然后"不点击、等倒计时"，直接卡死在任务中心。页面本身先认出来。
     if hit(items, ["任务中心"]) is not None and hit(items, ["金币商城"]) is not None:
         return "center"
+    # 播放被暂停会弹「再看N秒可得X金币 / 继续观看」：本质还是播放页。
+    # 不先认出来，底部那行「免费咨询预约」会把它判成 consult，暂停弹窗永远没人点。
+    if hit(items, RESUME_WORDS) is not None:
+        return "player"
     # 收银台 / 下单浮层优先级最高：任何交互都可能触发付款
     if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
         return "pay"
@@ -603,13 +607,23 @@ def _landing_cta(items):
     return any(any(k in (it.text or "") for k in _DETAIL_ENDS) for it in items)
 
 
+def _is_capsule_text(t):
+    """胶囊文案有两种写法：「17s后可领取1875金币」和「16s后领取观看福利」。
+
+    只认前半句会把后者整条漏掉，播放页就被判成落地页，暂停弹窗也就没人点。
+    """
+    t = (t or "").replace(" ", "")
+    if not t:
+        return False
+    return ("已成功领取" in t) or ("后领取" in t) or ("后可领取" in t)
+
+
 def _has_countdown_capsule(items):
-    """顶部有没有快手倒计时胶囊（「17s后可领取1875金币」/「已成功领取…」）。
+    """顶部有没有快手倒计时胶囊。
 
     这颗胶囊只出现在广告播放页，是判断"当前到底是不是播放页"最硬的信号。
     """
-    return any(("后可领取" in (it.text or "") or "已成功领取" in (it.text or ""))
-               and it.center[1] < 130 for it in items)
+    return any(_is_capsule_text(it.text) and it.center[1] < 130 for it in items)
 
 
 RESUME_WORDS = ["继续观看", "继续播放", "点击继续"]
@@ -619,8 +633,7 @@ RESUME_HOLD = 10.0     # 恢复播放后先让倒计时重新走这么久，再�
 def _capsule_item(items):
     """取顶部那条倒计时胶囊本身（要它的 box 来算 × 的位置）。"""
     for it in items:
-        t = (it.text or "").replace(" ", "")
-        if ("后可领取" in t or "已成功领取" in t) and it.center[1] < 130:
+        if _is_capsule_text(it.text) and it.center[1] < 130:
             return it
     return None
 
@@ -1909,6 +1922,8 @@ def run_once(round_no):
     for depth in range(4):
         items = shot_items()
         grant_system_alert(items)     # 系统定位 / 通知弹窗每进一层都会重弹，先过掉
+        if _resume_play(items):       # 暂停弹窗优先恢复，否则整页会被判成落地页跑偏
+            items = shot_items()
         if open_popup_main(items):    # 营销福利弹窗：能点主按钮就点，多数直接进咨询会话
             items = shot_items()      # 弹窗点掉了页面会变，才需要再取一帧
         GUARD.check_and_handle(items)
