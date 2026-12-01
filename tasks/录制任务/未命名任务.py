@@ -721,9 +721,12 @@ RESUME_HOLD = 10.0     # 恢复播放后先让倒计时重新走这么久，再�
 C_LIVE_PROMO_X = (207, 606)
 C_LIVE_PROMO_X_ALT = (207, 625)
 LIVE_PROMO_WORDS = ["主播新人券", "新人券", "领取后自动关注"]
-# 直播间的返回条在最左上（截图上写的是「‹ 美团」= 广告来源），实测 (32,41) 一点就退，
-# (30,46) 是备位。右上角 name='退出直播' 那个按钮坐标点击四个位置全点不动，不用它。
-LIVE_BACK_POINTS = ((32, 41), (30, 46))
+# 直播间右上角 × = source 里的 name='退出直播' 原生按钮（24×24，中心实测 (391,67)）。
+# 点它确实生效：会弹出「再看1个·最高领3000金币」浮层压在直播画面上——
+# 因为浮层是盖着的、直播文字还读得到，只判 classify 会以为"没退"，这点踩过坑。
+# 所以点完 X 必须接着看浮层、点「领取奖励」，那条广告接上了才算真的走了。
+C_LIVE_EXIT_X = (391, 67)
+LIVE_EXIT_X_ALTS = ((391, 55), (385, 61))
 
 # 「再看1个 · 最高领3000金币」浮层：**别点它的 ×**。实测 × 会把浮层连同广告一起关掉、
 # 直接掉回任务中心，广告链断在这里。要点「领取奖励」——领完这条才接得上下一条广告，
@@ -2090,14 +2093,17 @@ def _live_promo_alive(items=None, nodes=None):
 
 
 def _exit_live():
-    """退出直播间。
+    """退出直播间：点右上角 ×，再顺着弹出的「再看1个」浮层接下一条广告。
 
-    关键：直播间的「主播新人券」红包是**模态层**，弹窗在的时候任何点击都被它吃掉——
-    右上角的 ×、弹窗自己的 ×、底部按钮，实测全部没反应，只有先把这层关掉才行。
-    （右上角 source 里确有 name='退出直播' 的原生按钮，但坐标点击试了
-    (392,46)/(392,56)/(391,66)/(390,78) 四个点都点不动，所以不靠它。）
-    关掉弹窗后左边缘右滑是唯一有效的退出方式，退完落在任务中心。
-    直播页没有倒计时胶囊，不主动退的话 wait_countdown 会白等一轮再卡死。
+    实测链路（快手主App 与极速版都一致）：
+        直播页 → 点右上角 X(391,67) → 「再看1个·最高领3000金币」浮层
+              → 点「领取奖励」(208,515) → 下一条广告播放页（classify 直接变 player）
+
+    两个坑：
+    1. 直播间若有「主播新人券」红包（模态层），它在的时候点什么都不应，得先关掉。
+    2. 点完 X 直播画面**还在**（浮层是盖上去的），只判 classify 会当成"没退"白跑一轮，
+       所以这里显式等浮层、点领取奖励，再看是不是真换了页。
+    直播页没有倒计时胶囊，不主动退 wait_countdown 会白等一轮再卡死。
     """
     if _live_promo_alive():
         log(f"  直播页：先关「主播新人券」模态弹窗 {C_LIVE_PROMO_X}")
@@ -2107,18 +2113,26 @@ def _exit_live():
             log(f"  弹窗没关掉，换备位 {C_LIVE_PROMO_X_ALT}")
             quick.tap2(*C_LIVE_PROMO_X_ALT)
             time.sleep(POST_OPEN + 0.6)
-    # 这个直播间挂在落地页里（左上角是「‹ 美团」来源条），退出 = 点那条返回条走人。
-    # 右滑和系统返回手势对 H5 里的直播间一律无效，别再试。
-    for pt in LIVE_BACK_POINTS:
-        log(f"  直播页：点左上角返回条 {pt}")
+
+    for pt in (C_LIVE_EXIT_X, ) + LIVE_EXIT_X_ALTS:
+        log(f"  直播页：点右上角 × {pt}")
         quick.tap2(*pt)
-        time.sleep(POST_OPEN + 0.7)
-        after = shot_items()
-        kind = classify(after, _xml_nodes())
+        time.sleep(POST_OPEN + 0.9)
+        items = shot_items()
+        # 弹了「再看1个」就说明确实点中了 X：领完这条才算接上下一条，别点它的 ×
+        if hit(items, WATCH_PROMO_WORDS) is not None:
+            log(f"  点 X 后弹「再看1个」浮层，点「领取奖励」接下一 {C_WATCH_PROMO_REWARD}")
+            quick.tap2(*C_WATCH_PROMO_REWARD)
+            time.sleep(POST_OPEN + 0.9)
+            items = shot_items()
+            kind = classify(items, _xml_nodes())
+            log(f"  退出直播后 -> {kind}")
+            return kind != "live"
+        kind = classify(items, _xml_nodes())
         if kind != "live":
             log(f"  已离开直播间 -> {kind}")
             return True
-    log("  返回条点了没动，仍在直播间")
+    log("  右上角 × 点了三次都没反应，仍在直播间")
     return False
 
 
