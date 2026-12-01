@@ -552,6 +552,12 @@ def classify(items, nodes=None):
     if not _has_countdown_capsule(items) and _looks_like_player(items):
         if _is_capsule_text(_capsule_zone_text()):
             return "player"
+    # 顶部右上角挂「广告」角标（y<130）就是快手广告播放页。这类页面胶囊常被视频大字
+    # 整条压住，连顶部条都认不出字来，但页面确实是播放页；判成 unknown 会被当死页
+    # 反复返回，播放页上又没有返回箭头，就卡死在这页出不来。
+    _ad_mark = hit(items, ["广告", "AD"])
+    if _ad_mark is not None and _ad_mark.center[1] < 130:
+        return "player"
     # 收银台 / 下单浮层优先级最高：任何交互都可能触发付款
     if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
         return "pay"
