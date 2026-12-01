@@ -637,10 +637,8 @@ def _capsule_zone_text():
     try:
         im = Image.open(_io.BytesIO(data))
         w, h = im.size
-        # 裁 0~45% 宽就够了：裁太宽会把右边那几行视频大字一起带进来，OCR 反而把胶囊吞掉；
-        # 放大 3 倍再认，709 这种数字才不会掉位（实测 60% 宽 2 倍时整条读不出来）
-        crop = im.crop((0, int(h * 0.045), int(w * 0.45), int(h * 0.12)))
-        crop = crop.resize((crop.width * 3, crop.height * 3))
+        crop = im.crop((0, int(h * 0.045), int(w * 0.60), int(h * 0.125)))
+        crop = crop.resize((crop.width * 2, crop.height * 2))
         buf = _io.BytesIO()
         crop.save(buf, format="PNG")
         return " ".join(it.text or "" for it in ocr_mod.recognize(buf.getvalue()))
@@ -652,10 +650,7 @@ def _looks_like_player(items):
     """疑似播放页：底部有广告落地条（AD 角标 / 了解详情）且没有导航栏。"""
     if hit(items, ["任务中心", "金币商城"]) is not None:
         return False
-    if hit(items, ["AD", "广告"]) is not None or hit(items, _DETAIL_ENDS) is not None:
-        return True
-    # 上视频下卡片这种广告页：右上角「广告」二字常被大字压掉，只能靠底部 CTA 认
-    return hit(items, ["免费领取", "立即领取", "免费预约", "立即预约", "立即购买"]) is not None
+    return hit(items, ["AD", "广告"]) is not None or hit(items, _DETAIL_ENDS) is not None
 
 
 def _has_countdown_capsule(items):
@@ -680,67 +675,8 @@ def _capsule_item(items):
     return None
 
 
-_WATCH_PROMO_WORDS = ["再看1个", "再看一个", "最高领3000金币"]
-
-
-def _watch_promo_close_pos(nodes=None):
-    """「再看1个」挽留浮层右上角的关闭按钮。
-
-    这是个原生控件：32~40 见方的小方块，实测在 (319,352)。
-    按固定坐标硬点差几个点就落到浮层外面，直接穿透到下面的广告卡片跳落地页，
-    所以位置必须从 source 节点里取。
-    """
-    if nodes is None:
-        nodes = _xml_nodes()
-    for n in nodes or []:
-        t = str(n.get("type") or "")
-        if not t.endswith(("Image", "Button")):
-            continue
-        if (n.get("w") or 999) > 48 or (n.get("h") or 999) > 48:
-            continue
-        cx, cy = n.get("center") or (0, 0)
-        if cx >= 290 and 300 <= cy <= 400:
-            return int(cx), int(cy)
-    return None
-
-
-def _dismiss_watch_promo(items=None, nodes=None):
-    """关掉「再看1个 · 最高领3000金币」挽留浮层。
-
-    点胶囊的 × 后快手不一定关广告，而是弹这层挽留；它的关闭按钮一点，
-    广告和浮层一起关、直接回任务中心。浮层里的「领取奖励」千万别点（会跳落地咨询页），
-    遮罩点击 / 系统返回 / 左边缘右滑实测都关不掉。
-    """
-    items = items if items is not None else shot_items()
-    if hit(items, _WATCH_PROMO_WORDS) is None:
-        return False
-    pos = _watch_promo_close_pos(nodes)
-    if pos is None:
-        log("  弹出「再看1个」挽留浮层，但没在节点里找到关闭按钮，本帧不动")
-        return False
-    log(f"[PAGE] 弹出「再看1个」挽留浮层，点原生关闭按钮 {pos}")
-    quick.tap2(*pos)
-    time.sleep(POST_OPEN + 0.8)
-    return True
-
-
 def _page_key(items):
     return "|".join((it.text or "")[:12] for it in items[:6])
-
-
-_LAST_AD_FP = ""     # 上一条广告的指纹（画面大字），用来认出"还在上一条广告上"
-
-
-def _ad_fingerprint(items=None):
-    """广告指纹：取画面上半部那几行大字，相邻两条广告不会撞。
-
-    用来判断"本轮开头还是不是上一轮那条广告"——同一条没看完的广告被反复退回来时，
-    再点一遍「查看详情」纯属重复。
-    """
-    items = items if items is not None else shot_items()
-    parts = [(it.text or "").strip() for it in items
-             if it.center[1] < 420 and len((it.text or "").strip()) >= 3]
-    return "|".join(parts)[:80]
 
 
 def _capsule_tap_fallback(items):
@@ -754,10 +690,6 @@ def _capsule_tap_fallback(items):
         quick.tap2(int(x), CAPSULE_Y)
         time.sleep(POST_OPEN + 0.4)
         after = shot_items()
-        # 点中胶囊的 × 后快手常弹「再看1个」挽留浮层，关掉它再立刻接下一条
-        if _dismiss_watch_promo(after):
-            _rechain_after_close()
-            return True
         if _page_key(after) != key:
             log(f"  胶囊读不到，点顶部 ({x},{CAPSULE_Y}) 生效，页面已切换")
             return True
@@ -2022,20 +1954,6 @@ def ensure_chain():
         close_ad()
 
 
-def _rechain_after_close():
-    """关掉「再看1个」挽留层会落回任务中心，立刻点「领福利」把下一条广告接上。
-
-    不接的话广告链就断在任务中心了，下一轮才补，用户看到的就是"看完一条要退出"。
-    """
-    items = shot_items()
-    if not _on_center(items):
-        return False
-    log("  已落回任务中心，立刻接下一条广告")
-    handle_center()
-    time.sleep(POST_OPEN + 0.5)
-    return True
-
-
 def next_ad():
     """播放页 → 胶囊 × → 领取奖励，进入下一条广告。
 
@@ -2060,11 +1978,6 @@ def next_ad():
     quick.tap2(int(x), int(y))
     time.sleep(POST_OPEN)
     items = shot_items()
-    # 「已成功领取X金币」这种结算态胶囊，点 × 会弹「再看1个」挽留浮层：
-    # 关掉它广告也一起关、落回任务中心，所以关完必须马上接上一条，否则广告链就断了
-    if _dismiss_watch_promo(items):
-        _rechain_after_close()
-        return
     GUARD.check_and_handle(items)
     btn = hit(items, ["领取奖励"])
     if btn is not None:
@@ -2076,27 +1989,11 @@ def next_ad():
 
 
 def run_once(round_no):
-    global _LAST_AD_FP
     log(f"--- 第 {round_no} 轮开始 ---")
     # 上一轮可能停在第三方 App / 落地层里，先把快手切回前台再判断：
     # 否则第一帧抓的是别人家的页面，后面必然判 unknown
     _back_to_ks()
     ensure_chain()
-
-    # 上一轮那条广告没收尾、本轮开头又停回同一页时，再点「查看详情」就是重复，
-    # 同一条广告会被点三四次。先把它切走，再当新广告起一轮。
-    items = shot_items()
-    fp = _ad_fingerprint(items)
-    if fp and fp == _LAST_AD_FP and (_on_player(items) or _looks_like_player(items)):
-        log("  还是上一轮那条广告（没收尾），先切走再开始本轮")
-        next_ad()
-        fp2 = _ad_fingerprint(shot_items())
-        if fp2 == fp:
-            log("  切条没生效，本轮先不碰咨询入口")
-            return
-        fp = fp2
-    _LAST_AD_FP = fp
-
     # 广告刚打开即进咨询 / 落地页填表，不等播放倒计时；落地页操作与播放并行
     open_consult()
 
@@ -2240,15 +2137,6 @@ def run_once(round_no):
         # 落地页操作完成后回到播放页，补齐倒计时再切下一条
         wait_countdown()
         next_ad()
-        # 切条一次常常不生效（胶囊被挡 / 弹「再看1个」挽留层），补一次；
-        # 补不上就留着这条，下一轮开头按「还是上一条」处理，不会再点一遍详情
-        after = shot_items()
-        if _looks_like_player(after) and _ad_fingerprint(after) == _LAST_AD_FP:
-            log("  切条没生效，补点一次")
-            next_ad()
-            after = shot_items()
-            if _ad_fingerprint(after) == _LAST_AD_FP:
-                log("  本条广告切不走，下一轮开头再收尾")
     log(f"--- 第 {round_no} 轮结束 ---")
 
 
