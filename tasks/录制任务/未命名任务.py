@@ -1612,6 +1612,12 @@ def close_ad(max_layers=8):
             return True
         if "领福利" in blob and "看广告得金币" in blob:
             return True
+        # 顶部挂胶囊就是播放页——这条不看文字，页面结构本身就能判，source 里词表
+        # 一个都不命中（封闭 WebView / 白屏）时它照样管用。
+        # 这里必须挡，否则已经退到播放页还会接着点下一层，一路退过头到任务中心甚至退出信息流。
+        if _capsule_from_nodes(nodes) is not None:
+            log("  顶部胶囊在 → 已在播放页，停止继续返回")
+            return True
 
         # 挽留卡（「继续浏览」）挡在中间时，先按「仍然离开」把退出继续下去
         if _source_hit(nodes, ["继续浏览"]) and _dismiss_leave_dialog(nodes):
