@@ -728,6 +728,21 @@ def _page_key(items):
     return "|".join((it.text or "")[:12] for it in items[:6])
 
 
+_LAST_AD_FP = ""     # 上一条广告的指纹（画面大字），用来认出"还在上一条广告上"
+
+
+def _ad_fingerprint(items=None):
+    """广告指纹：取画面上半部那几行大字，相邻两条广告不会撞。
+
+    用来判断"本轮开头还是不是上一轮那条广告"——同一条没看完的广告被反复退回来时，
+    再点一遍「查看详情」纯属重复。
+    """
+    items = items if items is not None else shot_items()
+    parts = [(it.text or "").strip() for it in items
+             if it.center[1] < 420 and len((it.text or "").strip()) >= 3]
+    return "|".join(parts)[:80]
+
+
 def _capsule_tap_fallback(items):
     """胶囊被视频顶部大字压住、整帧 OCR 读不到时：在顶部文字带试两个 × 位置。
 
@@ -739,8 +754,9 @@ def _capsule_tap_fallback(items):
         quick.tap2(int(x), CAPSULE_Y)
         time.sleep(POST_OPEN + 0.4)
         after = shot_items()
-        # 点中胶囊的 × 后快手常弹「再看1个」挽留浮层，先把这层关掉才算真切走
+        # 点中胶囊的 × 后快手常弹「再看1个」挽留浮层，关掉它再立刻接下一条
         if _dismiss_watch_promo(after):
+            _rechain_after_close()
             return True
         if _page_key(after) != key:
             log(f"  胶囊读不到，点顶部 ({x},{CAPSULE_Y}) 生效，页面已切换")
@@ -2006,6 +2022,20 @@ def ensure_chain():
         close_ad()
 
 
+def _rechain_after_close():
+    """关掉「再看1个」挽留层会落回任务中心，立刻点「领福利」把下一条广告接上。
+
+    不接的话广告链就断在任务中心了，下一轮才补，用户看到的就是"看完一条要退出"。
+    """
+    items = shot_items()
+    if not _on_center(items):
+        return False
+    log("  已落回任务中心，立刻接下一条广告")
+    handle_center()
+    time.sleep(POST_OPEN + 0.5)
+    return True
+
+
 def next_ad():
     """播放页 → 胶囊 × → 领取奖励，进入下一条广告。
 
@@ -2031,8 +2061,9 @@ def next_ad():
     time.sleep(POST_OPEN)
     items = shot_items()
     # 「已成功领取X金币」这种结算态胶囊，点 × 会弹「再看1个」挽留浮层：
-    # 关掉它广告也一起关、直接回任务中心，比去点「领取奖励」干净
+    # 关掉它广告也一起关、落回任务中心，所以关完必须马上接上一条，否则广告链就断了
     if _dismiss_watch_promo(items):
+        _rechain_after_close()
         return
     GUARD.check_and_handle(items)
     btn = hit(items, ["领取奖励"])
@@ -2045,11 +2076,27 @@ def next_ad():
 
 
 def run_once(round_no):
+    global _LAST_AD_FP
     log(f"--- 第 {round_no} 轮开始 ---")
     # 上一轮可能停在第三方 App / 落地层里，先把快手切回前台再判断：
     # 否则第一帧抓的是别人家的页面，后面必然判 unknown
     _back_to_ks()
     ensure_chain()
+
+    # 上一轮那条广告没收尾、本轮开头又停回同一页时，再点「查看详情」就是重复，
+    # 同一条广告会被点三四次。先把它切走，再当新广告起一轮。
+    items = shot_items()
+    fp = _ad_fingerprint(items)
+    if fp and fp == _LAST_AD_FP and (_on_player(items) or _looks_like_player(items)):
+        log("  还是上一轮那条广告（没收尾），先切走再开始本轮")
+        next_ad()
+        fp2 = _ad_fingerprint(shot_items())
+        if fp2 == fp:
+            log("  切条没生效，本轮先不碰咨询入口")
+            return
+        fp = fp2
+    _LAST_AD_FP = fp
+
     # 广告刚打开即进咨询 / 落地页填表，不等播放倒计时；落地页操作与播放并行
     open_consult()
 
@@ -2193,6 +2240,15 @@ def run_once(round_no):
         # 落地页操作完成后回到播放页，补齐倒计时再切下一条
         wait_countdown()
         next_ad()
+        # 切条一次常常不生效（胶囊被挡 / 弹「再看1个」挽留层），补一次；
+        # 补不上就留着这条，下一轮开头按「还是上一条」处理，不会再点一遍详情
+        after = shot_items()
+        if _looks_like_player(after) and _ad_fingerprint(after) == _LAST_AD_FP:
+            log("  切条没生效，补点一次")
+            next_ad()
+            after = shot_items()
+            if _ad_fingerprint(after) == _LAST_AD_FP:
+                log("  本条广告切不走，下一轮开头再收尾")
     log(f"--- 第 {round_no} 轮结束 ---")
 
 
