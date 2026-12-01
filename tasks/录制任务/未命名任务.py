@@ -178,8 +178,8 @@ ISSUES = [
      "points": [{"action": "tap", "x": 140, "y": 517, "label": "不允许"}],
      "max_rounds": 2, "note": "WebView 定位授权，点不允许拒绝"},
     {"name": "再看1个金币弹窗", "keywords": ["再看1个", "再看一个"],
-     "points": [{"action": "tap", "x": 327, "y": 413, "label": "关闭弹窗"}],
-     "max_rounds": 2, "note": "看完广告后的激励挽留弹窗，点右上 × 关闭，不领奖励"},
+     "points": [{"action": "tap", "x": 319, "y": 352, "label": "关闭弹窗"}],
+     "max_rounds": 2, "note": "看完广告后的激励挽留浮层，只有原生 × (319,352) 关得掉；点领取奖励会跳落地页"},
 ]
 GUARD = IssueGuard(ISSUES, quick, ocr_mod=ocr_mod, checker_mod=checker_mod,
                    post_action_sleep=0.1, recheck_gap=0.1)
@@ -549,6 +549,10 @@ def classify(items, nodes=None):
         return "player"
     # 胶囊被视频大字压住时整帧读不到，光靠 OCR 会把这页判成 consult；
     # 只在"长得像播放页"时多认一次顶部条，避免给每页都加一次 OCR。
+    # 顶部挂胶囊就是播放页，这条优先走 source：快手把胶囊做成原生按钮，name 就是
+    # 全文案，OCR 读不到（白细字 + 被大字压住）时节点照样拿得到。
+    if _capsule_from_nodes(nodes) is not None:
+        return "player"
     if not _has_countdown_capsule(items) and _looks_like_player(items):
         if _is_capsule_text(_capsule_zone_text()):
             return "player"
@@ -620,6 +624,37 @@ def _landing_cta(items):
     return any(any(k in (it.text or "") for k in _DETAIL_ENDS) for it in items)
 
 
+def _capsule_from_nodes(nodes=None):
+    """从 source 取顶部胶囊，返回 dict(text, center, box) 或 None。
+
+    快手把这条胶囊做成了原生控件（Button / StaticText），name 就是全文案。
+    OCR 读它极不稳定：白色细字压在半透明灰条上、字高只有 20px，右边还被视频大字
+    盖掉三分之一，实测顶部条放大 2 倍 3 倍全读空、4 倍才勉强读出。节点这条路
+    完全不经过图像，大字压不住、放大倍数也不用调。
+    """
+    nodes = nodes if nodes is not None else _xml_nodes()
+    best = None
+    for n in nodes or []:
+        cy = (n.get("center") or (0, 999))[1]
+        if cy >= 140:
+            continue
+        txt = ((n.get("name") or "") + " " + (n.get("value") or "")).strip()
+        if not txt or not _is_capsule_text(txt):
+            continue
+        typ = n.get("type") or ""
+        if typ.endswith("Button"):
+            best = n
+            break
+        if best is None:
+            best = n
+    if best is None:
+        return None
+    txt = (best.get("name") or best.get("value") or "").strip()
+    return {"text": txt, "center": best.get("center"),
+            "box": (best.get("x"), best.get("y"), best.get("w"), best.get("h")),
+            "type": best.get("type")}
+
+
 _CAPSULE_COUNT_RE = re.compile(r"\d+\s*(?:s|S|秒)")
 
 
@@ -681,6 +716,10 @@ RESUME_WORDS = ["继续观看", "继续播放", "点击继续"]
 _CAPSULE_X_CANDIDATES = (151, 270)   # 胶囊文字长短不同，× 落在这两个位置之一（实测）
 CAPSULE_Y = 78
 RESUME_HOLD = 10.0     # 恢复播放后先让倒计时重新走这么久，再去关胶囊，别刚恢复就掐掉
+# 「再看1个 · 最高领3000金币」挽留浮层的关闭按钮：原生控件 40×40，实测中心 (319,352)。
+# 这层浮层点「领取奖励」会跳落地咨询页，点遮罩/返回/右滑都关不掉，只有这个 × 有用。
+C_WATCH_PROMO_CLOSE = (319, 352)
+WATCH_PROMO_WORDS = ["再看1个", "再看一个"]
 
 
 def _capsule_item(items):
@@ -1983,6 +2022,22 @@ def next_ad():
         items = shot_items()
     cap = _capsule_item(items)
     if cap is None:
+        # 整帧 OCR 读不到胶囊时先走 source：胶囊是原生控件，name 就是全文案，
+        # 大字压不住。× 在胶囊 box 右缘往里 19 个点（实测 (151,78) 就是这么来的）。
+        src_cap = _capsule_from_nodes()
+        if src_cap is not None:
+            bx, by, bw, bh = src_cap["box"]
+            px, py = int(bx + bw - 19), int(by + bh / 2)
+            log(f"  胶囊整帧读不到，用 source 的「{src_cap['text']}」点 × ({px},{py})")
+            quick.tap2(px, py)
+            time.sleep(POST_OPEN + 0.5)
+            # 结算态胶囊点 × 会弹「再看1个」挽留浮层，就地关掉，别留给下一轮
+            after = shot_items()
+            if hit(after, WATCH_PROMO_WORDS) is not None:
+                log(f"  弹出「再看1个」挽留浮层，点 × {C_WATCH_PROMO_CLOSE}")
+                quick.tap2(*C_WATCH_PROMO_CLOSE)
+                time.sleep(POST_OPEN + 0.6)
+            return
         if not _looks_like_player(items):
             # 收益页 / 任务中心这类页也会走到这里，盲目点顶部会点出别的页面
             log("  当前页不像播放页，不做顶部候选位尝试")
