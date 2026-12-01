@@ -718,6 +718,15 @@ CAPSULE_Y = 78
 RESUME_HOLD = 10.0     # 恢复播放后先让倒计时重新走这么久，再去关胶囊，别刚恢复就掐掉
 # 「再看1个 · 最高领3000金币」挽留浮层的关闭按钮：原生控件 40×40，实测中心 (319,352)。
 # 这层浮层点「领取奖励」会跳落地咨询页，点遮罩/返回/右滑都关不掉，只有这个 × 有用。
+# 直播间「主播新人券」红包弹窗：模态层，它在的时候任何点击都被吃掉（右上角 ×、
+# 弹窗自己的 ×、底部按钮全无反应）。实测 (207,606) 是它 × 的响应区，(207,625) 是备位。
+C_LIVE_PROMO_X = (207, 606)
+C_LIVE_PROMO_X_ALT = (207, 625)
+LIVE_PROMO_WORDS = ["主播新人券", "新人券", "领取后自动关注"]
+# 直播间的返回条在最左上（截图上写的是「‹ 美团」= 广告来源），实测 (32,41) 一点就退，
+# (30,46) 是备位。右上角 name='退出直播' 那个按钮坐标点击四个位置全点不动，不用它。
+LIVE_BACK_POINTS = ((32, 41), (30, 46))
+
 C_WATCH_PROMO_CLOSE = (319, 352)
 WATCH_PROMO_WORDS = ["再看1个", "再看一个"]
 
@@ -1608,7 +1617,12 @@ def close_ad(max_layers=8):
             return False
         nodes = _xml_nodes() or []
         blob = " ".join(str(n["name"] or "") for n in nodes)
-        if any(k in blob for k in _PLAYER_SRC_WORDS) and not any(k in blob for k in _CHAT_WORDS):
+        # 直播间底部也有「说点什么…」输入框，会被下面那条词表误命中、当成"已经回到播放页"
+        # 直接返回 True，结果一次返回都不点就被放过——这是直播页一直退不掉的真正原因。
+        # source 里有 name='退出直播' 就是还在直播间，必须继续退。
+        _in_live = "退出直播" in blob
+        if not _in_live and any(k in blob for k in _PLAYER_SRC_WORDS) \
+                and not any(k in blob for k in _CHAT_WORDS):
             return True
         if "领福利" in blob and "看广告得金币" in blob:
             return True
@@ -2065,23 +2079,44 @@ def next_ad():
     time.sleep(POST_OPEN)
 
 
+def _live_promo_alive(items=None, nodes=None):
+    """直播间「主播新人券」红包弹窗是否还在。"""
+    if hit(items if items is not None else shot_items(), LIVE_PROMO_WORDS) is not None:
+        return True
+    return bool(nodes) and _source_hit(nodes, LIVE_PROMO_WORDS)
+
+
 def _exit_live():
     """退出直播间。
 
-    直播间没有返回箭头（左上角是主播头像），右上角那个 × 点了也不退，
-    实测只有左边缘右滑能出去，退完落在任务中心。直播页也没有倒计时胶囊，
-    不主动退的话 wait_countdown 会白等一轮 20 秒再卡死。
+    关键：直播间的「主播新人券」红包是**模态层**，弹窗在的时候任何点击都被它吃掉——
+    右上角的 ×、弹窗自己的 ×、底部按钮，实测全部没反应，只有先把这层关掉才行。
+    （右上角 source 里确有 name='退出直播' 的原生按钮，但坐标点击试了
+    (392,46)/(392,56)/(391,66)/(390,78) 四个点都点不动，所以不靠它。）
+    关掉弹窗后左边缘右滑是唯一有效的退出方式，退完落在任务中心。
+    直播页没有倒计时胶囊，不主动退的话 wait_countdown 会白等一轮再卡死。
     """
-    log("  直播页：不互动，左边缘右滑退出")
-    quick.swipe(6, 450, 340, 450, 0.25)
-    time.sleep(POST_OPEN + 0.8)
-    after = shot_items()
-    kind = classify(after, _xml_nodes())
-    if kind == "live":
-        log("  右滑没退出去，还在直播间")
-        return False
-    log(f"  已退出直播间（{kind}）")
-    return True
+    if _live_promo_alive():
+        log(f"  直播页：先关「主播新人券」模态弹窗 {C_LIVE_PROMO_X}")
+        quick.tap2(*C_LIVE_PROMO_X)
+        time.sleep(POST_OPEN + 0.6)
+        if _live_promo_alive():
+            log(f"  弹窗没关掉，换备位 {C_LIVE_PROMO_X_ALT}")
+            quick.tap2(*C_LIVE_PROMO_X_ALT)
+            time.sleep(POST_OPEN + 0.6)
+    # 这个直播间挂在落地页里（左上角是「‹ 美团」来源条），退出 = 点那条返回条走人。
+    # 右滑和系统返回手势对 H5 里的直播间一律无效，别再试。
+    for pt in LIVE_BACK_POINTS:
+        log(f"  直播页：点左上角返回条 {pt}")
+        quick.tap2(*pt)
+        time.sleep(POST_OPEN + 0.7)
+        after = shot_items()
+        kind = classify(after, _xml_nodes())
+        if kind != "live":
+            log(f"  已离开直播间 -> {kind}")
+            return True
+    log("  返回条点了没动，仍在直播间")
+    return False
 
 
 def run_once(round_no):
