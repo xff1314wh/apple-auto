@@ -2004,6 +2004,25 @@ def next_ad():
     time.sleep(POST_OPEN)
 
 
+def _exit_live():
+    """退出直播间。
+
+    直播间没有返回箭头（左上角是主播头像），右上角那个 × 点了也不退，
+    实测只有左边缘右滑能出去，退完落在任务中心。直播页也没有倒计时胶囊，
+    不主动退的话 wait_countdown 会白等一轮 20 秒再卡死。
+    """
+    log("  直播页：不互动，左边缘右滑退出")
+    quick.swipe(6, 450, 340, 450, 0.25)
+    time.sleep(POST_OPEN + 0.8)
+    after = shot_items()
+    kind = classify(after, _xml_nodes())
+    if kind == "live":
+        log("  右滑没退出去，还在直播间")
+        return False
+    log(f"  已退出直播间（{kind}）")
+    return True
+
+
 def run_once(round_no):
     log(f"--- 第 {round_no} 轮开始 ---")
     # 上一轮可能停在第三方 App / 落地层里，先把快手切回前台再判断：
@@ -2041,7 +2060,18 @@ def run_once(round_no):
             log(f"  unknown 帧文字：{blob}")
         log(f"  落地页类型：{kind}（第 {depth + 1} 层）")
 
-        if kind in ("pay", "live", "goods"):
+        if kind == "live":
+            # 直播页夹在广告链里很常见：没有倒计时、没有返回箭头，必须主动退，
+            # 否则就是空等 20 秒 + 卡死。退了落到任务中心就顺手接下一条。
+            if _exit_live():
+                after = shot_items()
+                if _on_center(after):
+                    log("  退出后落在任务中心，接着点领福利")
+                    handle_center()
+            else:
+                fallback_reset = True
+            break
+        if kind in ("pay", "goods"):
             # 商品购买 / 商品详情 / 直播页：一律不点击任何内容（不点商品、不下单、不互动），
             # 只等这条广告的倒计时走完，再切下一条。
             # 但这几类页常常先弹一层「真的舍得离开吗」二次确认，不点「忍痛离开」
