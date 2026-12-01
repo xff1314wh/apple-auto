@@ -33,6 +33,8 @@ CONSULT_TEXT = "你好，课程怎么收费？想了解一下。"
 PHONE_PREFIXES = ["138", "139", "135", "136", "137", "150", "151", "158", "159", "188"]
 # 单选卡片常见选项文案关键词
 OPTION_WORDS = ["本人", "孩子", "岁", "度", "颗", "以内", "以上", "不确定", "男性", "女性", "男", "女", "是", "否"]
+# 同一块单选里想优先点哪个：命中这些词就点它，否则点第一个。留空 = 一律点第一个。
+OPTION_PREFER = []
 # 隐私 / 用户协议勾选文案
 AGREEMENT_WORDS = ["已阅读并同意", "阅读并同意", "阅读并接受", "隐私协议", "用户协议", "隐私保护协议", "保护协议",
                    "保护声明", "授权与保护", "个人信息授权"]
@@ -943,11 +945,43 @@ FIELD_TITLE_WORDS = (FIELD_PHONE + FIELD_NAME + FIELD_SKIP
                       + ["度数", "年龄", "性别", "意向", "预算", "方案"])
 
 
+# 疑问式字段标题（"请问是本人还是给孩子做矫正"这种 13 字长文案）优先当标题。
+# 它们往往自带选项词（本人/孩子），若先按选项判就会把整条标题漏掉，它的选项于是被
+# 就近挂到上一个短标题下；而每块只点第一个，后面的选项就永远轮不到——这是 H5 表单
+# 里"选项点不上"的通用病根。
+_TITLE_QUESTION_WORDS = ["请问", "是否", "还是", "吗", "？", "?", "请选择", "选填"]
+
+
 def _is_title_text(t):
     t = (t or "").strip()
-    if not t or len(t) > 12:
+    if not t or len(t) > 20:
+        return False
+    if any(k in t for k in _TITLE_QUESTION_WORDS):
+        return True
+    if _is_option_text(t):
         return False
     return any(w in t for w in FIELD_TITLE_WORDS)
+
+
+def _card_of(nodes, s):
+    """找包住这段文字的「卡片容器」，点它比点文字更稳。
+
+    H5 的单选卡片是一层空名 Other（比如 120×44），文字挂在内层 StaticText 上，
+    而文字在卡片里常常不居中（左内边距、圆角阴影），按文字中心点容易落在卡片边上。
+    取包围该文字、尺寸像卡片的最小 Other，用它的几何中心点。
+    """
+    best = None
+    for n in nodes:
+        if n["type"] != "XCUIElementTypeOther":
+            continue
+        w, h = (n.get("w") or 0), (n.get("h") or 0)
+        if not (55 <= w <= 260 and 26 <= h <= 64):
+            continue
+        cx, cy = s["center"]
+        if n["x"] <= cx <= n["x"] + w and n["y"] <= cy <= n["y"] + h:
+            if best is None or (w * h) < ((best.get("w") or 0) * (best.get("h") or 0)):
+                best = n
+    return best
 
 
 def _field_blocks(nodes):
@@ -979,7 +1013,14 @@ def _field_blocks(nodes):
         elif n["type"] == "XCUIElementTypeStaticText" and _is_option_text(n["name"]):
             b = owner(n["center"][1])
             if b:
-                b["options"].append(n)
+                card = _card_of(nodes, n)
+                if card is not None:
+                    # 卡片容器本身 name 是空的，把内层文字记成 label，供去重和按词表选择用
+                    card = dict(card)
+                    card["label"] = (n.get("name") or "").strip()
+                    b["options"].append(card)
+                else:
+                    b["options"].append(n)
     return blocks
 
 
@@ -1189,12 +1230,19 @@ def handle_lead():
                     filled_keys.add(fkey)
                 # 块内单选选项（度数 / 年龄 / 性别等）：点第一个，已点过不再点（二次点会取消选中）
                 if b["options"]:
-                    opt = sorted(b["options"], key=lambda n: (n["center"][1], n["center"][0]))[0]
-                    if opt["name"] in used_opt_names:
+                    opts = sorted(b["options"], key=lambda n: (n["center"][1], n["center"][0]))
+                    # OPTION_PREFER 命中就先点它，比如填表想统一选"孩子"；没配就点第一个
+                    pref = next((o for o in opts
+                                 if any(w in (o.get("label") or "") for w in OPTION_PREFER)), None)
+                    opt = pref or opts[0]
+                    # 卡片容器自身 name 常为空，去重键退化成 label / 坐标，避免空名互相顶掉
+                    oname = (opt.get("label") or opt.get("name") or "").strip() or \
+                        f"@{int(opt['center'][0])},{int(opt['center'][1])}"
+                    if oname in used_opt_names:
                         continue
                     quick.tap2(*opt["center"])
-                    used_opt_names.add(opt["name"])
-                    log(f"  source 点选选项 {opt['name']}（{b['title']}）")
+                    used_opt_names.add(oname)
+                    log(f"  source 点选选项 {oname}（{b['title']}）")
 
             # 未归属到标题的输入框：兜底按占位词分类填
             for f in textfields:
