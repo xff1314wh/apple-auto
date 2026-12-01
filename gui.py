@@ -22,6 +22,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 sys.path.insert(0, os.path.join(ROOT, "core"))
 import quick  # noqa: E402
+import devices  # noqa: E402
 import task_registry  # noqa: E402
 import handoff  # noqa: E402
 import combo  # noqa: E402
@@ -231,9 +232,11 @@ class PhonePreview(ttk.Frame):
 
     FRAME_MS = 40
 
-    def __init__(self, master, view_w=180):
+    def __init__(self, master, view_w=180, port=None):
         super().__init__(master)
         self.view_w = view_w
+        # 每个设备一条独立的 MJPEG 端口，切成哪台就预览哪台
+        self.port = int(port or MJPEG_PORT)
         self.view_h = round(view_w * PHONE_H / PHONE_W)
         self.raw = None
         self.raw_new = False
@@ -266,10 +269,11 @@ class PhonePreview(ttk.Frame):
         while not self.stop_flag:
             try:
                 if conn is None:
-                    if not quick.ensure_mjpeg_forward():
+                    # 只有默认端口由本进程兜底建转发；多开时 910N 由各自 wda_up 负责
+                    if self.port == MJPEG_PORT and not quick.ensure_mjpeg_forward():
                         time.sleep(0.5)
                         continue
-                    conn = http.client.HTTPConnection(MJPEG_HOST, MJPEG_PORT, timeout=10)
+                    conn = http.client.HTTPConnection(MJPEG_HOST, self.port, timeout=10)
                     conn.request("GET", "/")
                     resp = conn.getresponse()
                     if resp.status != 200:
@@ -771,7 +775,13 @@ class App:
     def __init__(self, root):
         self.root = root
         self.queue = queue.Queue()
+        # 辅助操作（检查连接 / 清后台 / 解锁）用单实例，一次只作用于当前设备
         self.runner = Runner(self._log)
+        # 任务用「每槽位一个 Runner」，多台可以同时跑，互不阻塞
+        self.task_runners = {}
+        self.dev_list = []
+        self.slot = 0
+        self.dev_btns = {}
         self.entries = {}
         self.params = self._read_params()
         self.globals = dict(self.params.get(self.GLOBAL_KEY) or {})
@@ -787,10 +797,40 @@ class App:
         root.minsize(1080, 640)
 
         self._load_dynamic()
+        self._sync_devices()
         self._build()
         self._select(0)
         self.root.after(80, self._drain)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _sync_devices(self):
+        """枚举设备并分配槽位；没有设备时不报错，按单机默认槽位 0 继续。"""
+        try:
+            self.dev_list = devices.sync()
+        except Exception as e:
+            self.dev_list = []
+            print(f"[devices] 同步失败：{e}")
+        if self.dev_list:
+            self.slot = self.dev_list[0]["slot"]
+
+    def _dev_item(self, slot=None):
+        slot = self.slot if slot is None else slot
+        for d in self.dev_list:
+            if d.get("slot") == slot:
+                return d
+        return None
+
+    def _dev_env(self):
+        """当前槽位的身份环境变量（辅助脚本走 quick，读这套就对了）。"""
+        return devices.env_for(self.slot, self._dev_item() or {})
+
+    def _runner_for(self, slot):
+        """每个槽位一个任务 Runner，首次使用时按槽位创建。"""
+        r = self.task_runners.get(slot)
+        if r is None:
+            r = Runner(lambda line, s=slot: self._log(line, s))
+            self.task_runners[slot] = r
+        return r
 
     def _read_params(self):
         """读取各任务上次填写的参数；文件损坏或缺失时返回空。"""
@@ -822,7 +862,8 @@ class App:
     def _toggle_preview(self):
         # 手机画面预览开关：默认关闭；需要时打开，关闭即停掉读流/解码线程。
         if self.preview is None:
-            self.preview = PhonePreview(self.bottom, view_w=180)
+            mj = devices.mjpeg_of(self.slot) if self.dev_list else MJPEG_PORT
+            self.preview = PhonePreview(self.bottom, view_w=180, port=mj)
             self.preview.pack(side="right", fill="y", padx=(12, 0))
             self.btn_preview.configure(text="关闭画面")
         else:
@@ -865,6 +906,11 @@ class App:
         self.ocr_device.pack(side="left")
         self.ocr_device.bind("<<ComboboxSelected>>", self._on_ocr_device)
 
+        ttk.Button(top, text="全部开始", command=self._start_all).pack(side="right", padx=6)
+        ttk.Button(top, text="全部停止", command=self._stop_all).pack(side="right", padx=6)
+        self.btn_refresh_dev = ttk.Button(top, text="刷新设备", command=self._refresh_devices)
+        self.btn_refresh_dev.pack(side="right", padx=6)
+
         self.status = ttk.Label(top, text="设备：未检查", foreground="#888")
         self.status.pack(side="right", padx=(0, 10))
         ttk.Button(top, text="检查连接", command=self._check).pack(side="right", padx=6)
@@ -874,6 +920,8 @@ class App:
         ttk.Button(top, text="打开AI兜底", command=self._open_handoff).pack(side="right", padx=6)
         self.btn_preview = ttk.Button(top, text="手机画面", command=self._toggle_preview)
         self.btn_preview.pack(side="right", padx=6)
+
+        self._build_devicebar()
 
         body = ttk.Frame(self.root, padding=(14, 4, 14, 4))
         body.pack(fill="both", expand=True)
@@ -918,6 +966,59 @@ class App:
         self.log.pack(fill="both", expand=True)
 
 
+
+    def _build_devicebar(self):
+        """设备条：一台一张卡，点一下切到那台，任务、参数、画面都跟着走。"""
+        self.devbar = ttk.Frame(self.root, padding=(14, 0, 14, 6))
+        self.devbar.pack(fill="x")
+        self._render_devices()
+
+    def _render_devices(self):
+        for w in self.devbar.winfo_children():
+            w.destroy()
+        self.dev_btns.clear()
+        if not self.dev_list:
+            ttk.Label(self.devbar,
+                      text="未发现设备 —— 插好线后点右上「刷新设备」",
+                      foreground="#c0392b").pack(side="left")
+            return
+        for d in self.dev_list:
+            slot = d["slot"]
+            txt = f"{'●' if d.get('online') else '○'} {d.get('name') or '?'}   :{devices.port_of(slot)}"
+            b = tk.Button(self.devbar, text=txt, relief="flat", bd=0,
+                          padx=12, pady=5, font=("Microsoft YaHei UI", 9),
+                          cursor="hand2",
+                          command=lambda s=slot: self._pick_device(s))
+            b.pack(side="left", padx=(0, 8))
+            self.dev_btns[slot] = b
+        self._paint_devices()
+
+    def _paint_devices(self):
+        for slot, b in self.dev_btns.items():
+            r = self.task_runners.get(slot)
+            running = bool(r and r.running())
+            if slot == self.slot:
+                b.configure(bg="#e8f0fe", fg="#1f3d5c", relief="solid", bd=1)
+            else:
+                b.configure(bg="#f0f1f3" if not running else "#fdf0e3",
+                            fg="#555" if not running else "#7a4510", relief="flat", bd=0)
+
+    def _pick_device(self, slot):
+        if slot == self.slot:
+            return
+        self.slot = slot
+        self._paint_devices()
+        # 画面预览跟着切端口重开
+        if self.preview is not None:
+            self._toggle_preview()
+            self._toggle_preview()
+        name = (self._dev_item(slot) or {}).get("name") or f"slot{slot}"
+        self._log(f"切到 {name}（slot{slot} · :{devices.port_of(slot)}）")
+
+    def _refresh_devices(self):
+        self._sync_devices()
+        self._render_devices()
+        self._log(f"设备刷新：{len(self.dev_list)} 台在线")
 
     def _load_dynamic(self):
         """合并内置任务与注册表登记的录制任务。"""
@@ -1192,9 +1293,11 @@ class App:
             out[f["key"]] = v
         return out
 
-    def _start(self):
-        if self.runner.running():
-            messagebox.showinfo("提示", "还有任务在跑，先停止。")
+    def _start(self, slot=None):
+        slot = self.slot if slot is None else slot
+        runner = self._runner_for(slot)
+        if runner.running():
+            messagebox.showinfo("提示", f"slot{slot} 还有任务在跑，先停止。")
             return
         op = self.all_ops[self.current]
         if op.get("kind") == "combo" and not self._save_combo_from_form(op):
@@ -1212,16 +1315,38 @@ class App:
         if op.get("kind") != "combo":
             self.params[op["name"]] = vals
             self._save_params()
-        self._log(f"\n>>> {op['group']} / {op['name']}")
-        self._log("    " + " ".join(str(c) for c in cmd[1:]))
+        self._log(f"\n>>> {op['group']} / {op['name']}", slot)
+        self._log("    " + " ".join(str(c) for c in cmd[1:]), slot)
         extra = {"OCR_DEVICE": self.globals.get("ocr_device", "cpu")}
-        if self.runner.start(cmd, extra_env=extra):
+        # 每台设备注入自己那套 WDA 端口 / UDID，子进程之间完全隔离
+        extra.update(devices.env_for(slot, self._dev_item(slot) or {}))
+        if runner.start(cmd, extra_env=extra):
             self.btn_start.configure(state="disabled")
             self.btn_stop.configure(state="normal")
             self.status.configure(text="运行中", foreground="#0a7a52")
+            self._paint_devices()
+
+    def _start_all(self):
+        """所有在线设备一起跑当前选中的任务（参数共用一套）。"""
+        if not self.dev_list:
+            self._log("没有设备，无法全部开始")
+            return
+        for d in self.dev_list:
+            if d.get("online"):
+                self._start(d["slot"])
+        self._paint_devices()
+
+    def _stop_all(self):
+        for slot, r in self.task_runners.items():
+            if r.running():
+                r.stop()
+                self._log(f"已请求停止 slot{slot}")
+        self.btn_start.configure(state="normal")
+        self.btn_stop.configure(state="disabled")
+        self._paint_devices()
 
     def _stop(self):
-        self.runner.stop()
+        self._runner_for(self.slot).stop()
         self._log("—— 已请求停止 ——")
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
@@ -1258,7 +1383,14 @@ class App:
             messagebox.showinfo("提示", "任务运行中，先停止再检查。")
             return
         self._log("\n>>> 通用 / 检查手机连接")
-        if self.runner.start([PY, WDAUP]):
+        item = self._dev_item() or {}
+        cmd = [PY, WDAUP]
+        if item:
+            cmd += ["--udid", item["udid"],
+                    "--port", str(devices.port_of(self.slot)),
+                    "--mjpeg", str(devices.mjpeg_of(self.slot)),
+                    "--slot", str(self.slot)]
+        if self.runner.start(cmd):
             self.btn_start.configure(state="disabled")
             self.btn_stop.configure(state="normal")
             self.status.configure(text="检查中", foreground="#888")
@@ -1268,7 +1400,7 @@ class App:
             messagebox.showinfo("提示", "任务运行中，先停止再清理。")
             return
         self._log("\n>>> 通用 / 清空后台（保留 WDA）")
-        if self.runner.start([PY, CLEAR_BG]):
+        if self.runner.start([PY, CLEAR_BG], extra_env=self._dev_env()):
             self.btn_start.configure(state="disabled")
             self.btn_stop.configure(state="normal")
             self.status.configure(text="清理中", foreground="#888")
@@ -1286,7 +1418,7 @@ class App:
             return
         os.environ["UNLOCK_PIN"] = pin
         self._log("\n>>> 通用 / 解锁手机")
-        if self.runner.start([PY, UNLOCK_PHONE]):
+        if self.runner.start([PY, UNLOCK_PHONE], extra_env=self._dev_env()):
             self.btn_start.configure(state="disabled")
             self.btn_stop.configure(state="normal")
             self.status.configure(text="解锁中", foreground="#888")
@@ -1297,8 +1429,8 @@ class App:
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
 
-    def _log(self, text):
-        self.queue.put(text)
+    def _log(self, text, slot=None):
+        self.queue.put(f"[{slot}] {text}" if slot is not None else text)
 
     def _drain(self):
         try:
@@ -1314,8 +1446,11 @@ class App:
                 elif s == "FAILED":
                     self.status.configure(text="设备：不在线", foreground="#c0392b")
                 if "进程结束" in line:
-                    self.btn_start.configure(state="normal")
-                    self.btn_stop.configure(state="disabled")
+                    # 还有别的设备在跑就别放开「开始」
+                    if not any(r.running() for r in self.task_runners.values()):
+                        self.btn_start.configure(state="normal")
+                        self.btn_stop.configure(state="disabled")
+                    self._paint_devices()
         except queue.Empty:
             pass
         self.root.after(80, self._drain)
