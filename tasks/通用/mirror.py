@@ -129,6 +129,10 @@ class RecorderApp:
         self.reconnect_lock = threading.Lock()
 
         self.sid = quick.session()
+        # 本进程身份对应的设备端口：mirror 作为任务子进程启动时由 GUI 注入 slot 环境
+        self.wda_port = int(quick.BASE.rstrip("/").rsplit(":", 1)[-1] or 8100)
+        self.mjpeg_port = int(quick.MJPEG_PORT)
+        self._stream_fails = 0
         self.stop_flag = False
         self.act_busy = threading.Event()
         self.grabbed = 0          # 抓帧计数（仅用于展示）
@@ -152,6 +156,21 @@ class RecorderApp:
         self.root.after(FRAME_MS, self._tick)
         threading.Thread(target=lambda: self._load_apps(), daemon=True).start()
         self.root.protocol("WM_DELETE_WINDOW", self._close)
+        # 息屏时预览全黑、点上去也没反应，看起来像"连不上"。打开录制窗口先点亮一次。
+        threading.Thread(target=self._wake_screen, daemon=True).start()
+
+    def _wake_screen(self):
+        """点亮屏幕（不代解锁）。已亮且已解锁时不动，免得把当前页面滑走。"""
+        try:
+            if quick.is_locked() is False:
+                return
+        except Exception:
+            pass
+        try:
+            quick.wake()
+            self._log("已点亮屏幕")
+        except Exception as e:
+            self._log(f"点亮屏幕失败：{type(e).__name__}: {e}")
 
     def _build(self):
         main = ttk.Frame(self.root, padding=8)
@@ -316,10 +335,10 @@ class RecorderApp:
         while not self.stop_flag:
             try:
                 if conn is None:
-                    if not quick.ensure_mjpeg_forward():
+                    if not quick.ensure_mjpeg_forward(self.mjpeg_port, quick.UDID):
                         time.sleep(0.5)
                         continue
-                    conn = http.client.HTTPConnection(MJPEG_HOST, MJPEG_PORT, timeout=10)
+                    conn = http.client.HTTPConnection(MJPEG_HOST, self.mjpeg_port, timeout=10)
                     conn.request("GET", "/")
                     resp = conn.getresponse()
                     if resp.status != 200:
@@ -357,8 +376,33 @@ class RecorderApp:
                 conn = None
                 resp = None
                 buf = b""
+                self._stream_fails += 1
+                # 8101 那台 WDA 不开设备端 9100：端口能连、读流立刻被重置，
+                # 无限重连只会永远黑屏，够 3 次就换 /screenshot 轮询
+                if self._stream_fails >= 3:
+                    self._log("MJPEG 流不可用，改用截图轮询预览")
+                    threading.Thread(target=self._shot_worker, daemon=True).start()
+                    return
                 self._reconnect()
                 time.sleep(0.4)
+
+    def _shot_worker(self):
+        """MJPEG 不可用时的兜底：按 WDA /screenshot 轮询取帧（约 3 帧/秒）。"""
+        while not self.stop_flag:
+            t0 = time.time()
+            try:
+                r = quick.shot_bytes()
+                data = r[0] if isinstance(r, tuple) else r
+                if data:
+                    with self.lock:
+                        self.raw = data
+                        self.raw_ts = time.time()
+                        self.raw_new = True
+                        self.grabbed += 1
+                        self.used += 1
+            except Exception:
+                time.sleep(0.8)
+            time.sleep(max(0.0, 0.3 - (time.time() - t0)))
 
     def _reconnect(self):
         """session 失效 / 连不上时，复用 core 的统一重连入口刷新 sid。"""
@@ -682,13 +726,21 @@ class RecorderApp:
             ok, err = True, ""
             try:
                 if kind == "tap":
-                    quick.tap2(*args)
+                    r = quick.tap2(*args)
+                    ok = not (isinstance(r, dict) and r.get("error"))
+                    err = str(r)[:100] if not ok else ""
                 elif kind == "hold":
-                    quick.long_press(args[0], args[1], args[2])
+                    r = quick.long_press(args[0], args[1], args[2])
+                    ok = not (isinstance(r, dict) and r.get("error"))
+                    err = str(r)[:100] if not ok else ""
                 elif kind == "swipe":
-                    quick.swipe2(args[0], args[1], args[2], args[3], args[4])
+                    r = quick.swipe2(args[0], args[1], args[2], args[3], args[4])
+                    ok = not (isinstance(r, dict) and r.get("error"))
+                    err = str(r)[:100] if not ok else ""
                 elif kind == "text":
-                    quick.keys(args[0])
+                    r = quick.keys(args[0])
+                    ok = not (isinstance(r, dict) and r.get("error"))
+                    err = str(r)[:100] if not ok else ""
                 elif kind == "home":
                     r = quick.press_home()
                     ok = not (isinstance(r, dict) and r.get("error"))

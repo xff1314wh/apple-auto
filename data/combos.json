@@ -5,22 +5,22 @@
       "steps": [
         {
           "task": "定向养号",
-          "minutes": 60.0,
+          "minutes": 20.0,
           "app": "nebula",
           "params": {
             "keywords": "百度爱采购 知了爱学",
-            "videos": "40",
+            "videos": "10",
             "like_prob": "0.6",
             "comment_prob": "0.2"
           }
         },
         {
           "task": "定向养号",
-          "minutes": 60.0,
+          "minutes": 20.0,
           "app": "kuaishou",
           "params": {
-            "keywords": "百度爱采购 知了爱学",
-            "videos": "40",
+            "keywords": "百度爱采购 美团商家",
+            "videos": "10",
             "like_prob": "0.6",
             "comment_prob": "0.2"
           }

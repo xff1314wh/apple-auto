@@ -5,6 +5,7 @@
 
 运行：python gui.py
 """
+import base64
 import http.client
 import io
 import json
@@ -16,6 +17,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import urllib.request
 from tkinter import messagebox, scrolledtext, simpledialog, ttk
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -232,11 +234,15 @@ class PhonePreview(ttk.Frame):
 
     FRAME_MS = 40
 
-    def __init__(self, master, view_w=180, port=None):
+    def __init__(self, master, view_w=180, port=None, udid=None, wda_port=None):
         super().__init__(master)
         self.view_w = view_w
         # 每个设备一条独立的 MJPEG 端口，切成哪台就预览哪台
         self.port = int(port or MJPEG_PORT)
+        self.udid = (udid or "").strip() or None
+        self.wda_port = int(wda_port or 0)     # 该设备 WDA 端口：MJPEG 不通时改用截图轮询
+        self._fwd_spawns = 0          # 本实例最多补建 2 次转发，失败后只探测不刷进程
+        self._stream_fails = 0        # MJPEG 连续失败次数，够 3 次就切截图模式
         self.view_h = round(view_w * PHONE_H / PHONE_W)
         self.raw = None
         self.raw_new = False
@@ -269,9 +275,13 @@ class PhonePreview(ttk.Frame):
         while not self.stop_flag:
             try:
                 if conn is None:
-                    # 只有默认端口由本进程兜底建转发；多开时 910N 由各自 wda_up 负责
-                    if self.port == MJPEG_PORT and not quick.ensure_mjpeg_forward():
-                        time.sleep(0.5)
+                    # 每台设备一条 910N 转发：GUI 进程的 quick 身份是默认那台，
+                    # 必须显式传 port/udid，否则第二台端口没人建，画面永远黑
+                    if not quick.ensure_mjpeg_forward(
+                            self.port, self.udid, spawn=self._fwd_spawns < 2):
+                        if self._fwd_spawns < 2:
+                            self._fwd_spawns += 1
+                        time.sleep(0.6)
                         continue
                     conn = http.client.HTTPConnection(MJPEG_HOST, self.port, timeout=10)
                     conn.request("GET", "/")
@@ -309,7 +319,39 @@ class PhonePreview(ttk.Frame):
                     pass
                 conn = resp = None
                 buf = b""
+                self._stream_fails += 1
+                # 有的 WDA 构建（8101 那台）根本不开设备端 9100 MJPEG server：
+                # 端口能连但读流立刻被重置，一直重试只会永远黑屏，改走 /screenshot 轮询
+                if self._stream_fails >= 3 and self.wda_port:
+                    try:
+                        self.state.configure(text="MJPEG 不可用，改用截图轮询",
+                                             foreground="#c80")
+                    except Exception:
+                        pass
+                    threading.Thread(target=self._shot_worker, daemon=True).start()
+                    return
                 time.sleep(0.4)
+
+    def _shot_worker(self):
+        """MJPEG 不可用时的兜底：按 WDA /screenshot 轮询取 PNG（约 2 帧/秒）。"""
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = f"http://127.0.0.1:{self.wda_port}/screenshot"
+        while not self.stop_flag:
+            t0 = time.time()
+            try:
+                with op.open(url, timeout=8) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                raw = base64.b64decode(d.get("value") or "")
+                if raw:
+                    with self.lock:
+                        self.raw = raw
+                        self.raw_ts = time.time()
+                        self.raw_new = True
+                        self.grabbed += 1
+                        self.used += 1
+            except Exception:
+                time.sleep(0.8)
+            time.sleep(max(0.0, 0.35 - (time.time() - t0)))
 
     def _decode_worker(self):
         from PIL import Image
@@ -505,7 +547,7 @@ class StepDialog(tk.Toplevel):
         self.task.grid(row=0, column=1, sticky="w", padx=10)
         self.task.bind("<<ComboboxSelected>>", lambda e: self._render_params())
 
-        ttk.Label(f, text="跑多少分钟").grid(row=1, column=0, sticky="w", pady=5)
+        ttk.Label(f, text="跑多少分钟（留空=跑一遍）").grid(row=1, column=0, sticky="w", pady=5)
         self.minutes = ttk.Entry(f, width=10)
         if self.step.get("minutes") not in (None, ""):
             self.minutes.insert(0, str(self.step.get("minutes")))
@@ -555,23 +597,22 @@ class StepDialog(tk.Toplevel):
 
     def _ok(self):
         raw = self.minutes.get().strip()
-        if not raw:
-            messagebox.showwarning("分钟没填", "这一步要跑多少分钟？至少 1 分钟。", parent=self)
-            return
-        try:
-            n = float(raw)
-        except ValueError:
-            messagebox.showwarning("分钟不对", "分钟要填数字。", parent=self)
-            return
-        if n < 1:
-            messagebox.showwarning("分钟太小", "至少 1 分钟；填 0 会永远进不到下一步。", parent=self)
-            return
+        mins = None
+        if raw:
+            try:
+                mins = float(raw)
+            except ValueError:
+                messagebox.showwarning("分钟不对", "分钟要填数字，或留空跑一遍。", parent=self)
+                return
+            if mins < 1:
+                messagebox.showwarning("分钟太小", "至少 1 分钟；只想跑一遍就留空。", parent=self)
+                return
         params = {}
         for k, w in self.param_fields.items():
             v = w.get().strip()
             if v:
                 params[k] = v
-        self.result = {"task": self.task.get(), "minutes": n,
+        self.result = {"task": self.task.get(), "minutes": mins,
                        "app": self.app.get(), "params": params}
         self.destroy()
 
@@ -645,7 +686,7 @@ class ComboDialog(tk.Toplevel):
         ttk.Button(bar2, text="保存组合", width=11, command=self._save).pack(side="right")
 
         ttk.Label(right, wraplength=560, foreground="#0a7a52",
-                  text="每步按分钟跑，到点跑完当前一条或一轮自己退出；步与步之间清后台，"
+                  text="每步填正数分钟就按时间循环；留空＝跑一遍即退。步与步之间清后台，"
                        "下一个任务自己拉起 App 并回到自己的起始页。").pack(anchor="w", pady=(8, 0))
 
     # ---- 列表 ----
@@ -791,6 +832,7 @@ class App:
         self.all_ops = []
         self.combo_steps = []
         self.preview = None
+        self.log_tabs = {}
 
         root.title("苹果手机自动化")
         root.geometry("1200x720")
@@ -832,6 +874,15 @@ class App:
             self.task_runners[slot] = r
         return r
 
+    @staticmethod
+    def _param_key(name, slot):
+        """任务参数的存储键：按槽位分开存，两台机器各记各的。
+
+        以前只有一个 `params[任务名]`，谁最后点开始就覆盖谁，切到另一台时表单
+        还是上一台的值，不隔离就是这么来的。
+        """
+        return "%s@slot%d" % (name, int(slot))
+
     def _read_params(self):
         """读取各任务上次填写的参数；文件损坏或缺失时返回空。"""
         try:
@@ -852,6 +903,19 @@ class App:
             self._log(f"参数保存失败：{e}")
 
     def _on_close(self):
+        """关窗前弹提示窗；有任务在跑一并说明，确认后才退出。"""
+        busy = []
+        for slot, r in getattr(self, "task_runners", {}).items():
+            try:
+                if r.proc is not None and r.proc.poll() is None:
+                    busy.append("设备%d" % (slot + 1))
+            except Exception:
+                pass
+        tip = "确定关闭自动化？"
+        if busy:
+            tip = "还有任务在运行（%s），关闭会一起停掉。\n\n确定关闭？" % "、".join(busy)
+        if not messagebox.askyesno("苹果手机自动化", tip, parent=self.root):
+            return
         try:
             if self.preview is not None:
                 self.preview.close()
@@ -863,7 +927,9 @@ class App:
         # 手机画面预览开关：默认关闭；需要时打开，关闭即停掉读流/解码线程。
         if self.preview is None:
             mj = devices.mjpeg_of(self.slot) if self.dev_list else MJPEG_PORT
-            self.preview = PhonePreview(self.bottom, view_w=180, port=mj)
+            udid = (self._dev_item() or {}).get("udid")
+            self.preview = PhonePreview(self.bottom, view_w=180, port=mj, udid=udid,
+                                        wda_port=devices.port_of(self.slot))
             self.preview.pack(side="right", fill="y", padx=(12, 0))
             self.btn_preview.configure(text="关闭画面")
         else:
@@ -894,76 +960,138 @@ class App:
         self._log(f"OCR 设备切到 {label}，下次启动任务生效{note}")
 
     def _build(self):
-        top = ttk.Frame(self.root, padding=(14, 10, 14, 4))
-        top.pack(fill="x")
-        ttk.Label(top, text="苹果手机自动化", font=("Microsoft YaHei UI", 15, "bold")).pack(side="left")
+        # 全局收细控件边框：统一 1px，去掉厚重浮雕
+        _style = ttk.Style(self.root)
+        for _cls in ("TLabelframe", "TEntry", "TCombobox", "TButton",
+                     "TNotebook", "Treeview"):
+            _style.configure(_cls, borderwidth=1)
+        _style.configure("TLabelframe", relief="flat")
+
+        # —— 标题行：左标题，右状态 ——
+        title_bar = ttk.Frame(self.root, padding=(14, 10, 14, 4))
+        title_bar.pack(fill="x")
+        ttk.Label(title_bar, text="苹果手机自动化",
+                  font=("Microsoft YaHei UI", 15, "bold")).pack(side="left")
+        self.status = ttk.Label(title_bar, text="设备：未检查", foreground="#888")
+        self.status.pack(side="right")
+
+        # —— 工具行：按功能分组，组间竖线分隔 ——
+        tool_bar = ttk.Frame(self.root, padding=(14, 0, 14, 6))
+        tool_bar.pack(fill="x")
+
+        def _sep():
+            ttk.Separator(tool_bar, orient="vertical").pack(
+                side="left", fill="y", padx=10, pady=2)
+
+        # 运行控制
+        ttk.Button(tool_bar, text="全部开始", command=self._start_all).pack(side="left")
+        ttk.Button(tool_bar, text="全部停止", command=self._stop_all).pack(
+            side="left", padx=(6, 0))
+        _sep()
+        # 设备维护
+        ttk.Button(tool_bar, text="检查连接", command=self._check).pack(side="left")
+        self.btn_refresh_dev = ttk.Button(
+            tool_bar, text="刷新连接", command=self._refresh_devices)
+        self.btn_refresh_dev.pack(side="left", padx=(6, 0))
+        ttk.Button(tool_bar, text="清空后台", command=self._clear_bg).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(tool_bar, text="解锁手机", command=self._unlock_phone).pack(
+            side="left", padx=(6, 0))
+        _sep()
+        # 配置与辅助
+        ttk.Button(tool_bar, text="组合设置", command=self._edit_combos).pack(side="left")
+        ttk.Button(tool_bar, text="打开AI兜底", command=self._open_handoff).pack(
+            side="left", padx=(6, 0))
+        self.btn_preview = ttk.Button(
+            tool_bar, text="手机画面", command=self._toggle_preview)
+        self.btn_preview.pack(side="left", padx=(6, 0))
 
         # 全局 OCR 推理设备：只注入环境变量，由 core/ocr.py 自己读，命令行不掺参数
-        ttk.Label(top, text="OCR 设备", foreground="#555").pack(side="left", padx=(20, 4))
-        self.ocr_device = ttk.Combobox(top, values=list(self.OCR_DEVICES),
+        self.ocr_device = ttk.Combobox(tool_bar, values=list(self.OCR_DEVICES),
                                        width=6, state="readonly")
         self.ocr_device.set(self._ocr_label())
-        self.ocr_device.pack(side="left")
+        self.ocr_device.pack(side="right", padx=(4, 10))
         self.ocr_device.bind("<<ComboboxSelected>>", self._on_ocr_device)
-
-        ttk.Button(top, text="全部开始", command=self._start_all).pack(side="right", padx=6)
-        ttk.Button(top, text="全部停止", command=self._stop_all).pack(side="right", padx=6)
-        self.btn_refresh_dev = ttk.Button(top, text="刷新设备", command=self._refresh_devices)
-        self.btn_refresh_dev.pack(side="right", padx=6)
-
-        self.status = ttk.Label(top, text="设备：未检查", foreground="#888")
-        self.status.pack(side="right", padx=(0, 10))
-        ttk.Button(top, text="检查连接", command=self._check).pack(side="right", padx=6)
-        ttk.Button(top, text="清空后台", command=self._clear_bg).pack(side="right", padx=6)
-        ttk.Button(top, text="组合设置", command=self._edit_combos).pack(side="right", padx=6)
-        ttk.Button(top, text="解锁手机", command=self._unlock_phone).pack(side="right", padx=6)
-        ttk.Button(top, text="打开AI兜底", command=self._open_handoff).pack(side="right", padx=6)
-        self.btn_preview = ttk.Button(top, text="手机画面", command=self._toggle_preview)
-        self.btn_preview.pack(side="right", padx=6)
+        ttk.Label(tool_bar, text="OCR 设备", foreground="#555").pack(side="right")
 
         self._build_devicebar()
 
-        body = ttk.Frame(self.root, padding=(14, 4, 14, 4))
-        body.pack(fill="both", expand=True)
+        # 上下两块挂到垂直分隔条上，可拖拽调整参数区 / 日志区高度
+        self.vpaned = tk.PanedWindow(self.root, orient="vertical", sashwidth=3,
+                                      sashrelief="flat", background="#ececec")
+        self.vpaned.pack(fill="both", expand=True)
 
-        left = ttk.Frame(body)
-        left.pack(side="left", fill="y")
-        head = ttk.Frame(left)
-        head.pack(fill="x")
-        ttk.Label(head, text="任务", font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
-        ttk.Button(head, text="刷新", width=6, command=self._reload).pack(side="right")
-        self.listbox = tk.Listbox(left, width=24, height=12, activestyle="none",
+        body = ttk.Frame(self.vpaned, padding=(10, 4, 10, 4))
+        self.vpaned.add(body, minsize=280)
+
+        # 左右两栏挂到水平分隔条上，可拖拽调整任务列表 / 参数区宽度
+        self.paned = tk.PanedWindow(body, orient="horizontal", sashwidth=3,
+                                    sashrelief="flat", background="#ececec")
+        self.paned.pack(fill="both", expand=True)
+
+        left = ttk.Frame(self.paned)
+        self.paned.add(left, minsize=170, padx=4)
+        left_head = ttk.Frame(left)
+        left_head.pack(fill="x")
+        ttk.Label(left_head, text="任务",
+                  font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
+        ttk.Button(left_head, text="刷新", width=6, command=self._reload).pack(side="right")
+        self.listbox = tk.Listbox(left, width=20, height=12, activestyle="none",
+                                  relief="flat", highlightthickness=1, borderwidth=0,
                                   font=("Microsoft YaHei UI", 10), exportselection=False)
         self._fill_list()
-        self.listbox.pack(fill="y")
+        self.listbox.pack(fill="both", expand=True)
         self.listbox.bind("<<ListboxSelect>>", self._on_pick)
 
-        right = ttk.LabelFrame(body, text="参数设置", padding=(14, 10))
-        right.pack(side="left", fill="both", expand=True, padx=(16, 0))
+        right = ttk.LabelFrame(self.paned, text="参数设置", padding=(10, 8))
+        self.paned.add(right, minsize=360, padx=4)
         self.desc = ttk.Label(right, text="", wraplength=600, foreground="#555")
-        self.desc.pack(anchor="w", pady=(0, 10))
-        self.form = ttk.Frame(right)
-        self.form.pack(fill="x")
-        self.hint = ttk.Label(right, text="", wraplength=600, foreground="#0a7a52")
-        self.hint.pack(anchor="w", pady=(12, 0))
+        self.desc.pack(anchor="w", pady=(0, 8))
 
-        self.bottom = ttk.Frame(self.root, padding=(14, 0, 14, 12))
-        self.bottom.pack(fill="both", expand=True)
+        mid = ttk.Frame(right)
+        mid.pack(fill="both", expand=True)
+        canvas = tk.Canvas(mid, highlightthickness=0, borderwidth=0)
+        vsb = ttk.Scrollbar(mid, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        self.form = ttk.Frame(canvas)
+        self._form_win = canvas.create_window((0, 0), window=self.form, anchor="nw")
+        self.form.bind("<Configure>",
+                       lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>",
+                    lambda e: canvas.itemconfigure(self._form_win, width=e.width))
+
+        def _wheel(_e, c=canvas):
+            c.yview_scroll(int(-1 * (_e.delta / 120)), "units")
+        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", _wheel))
+        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
+
+        self.hint = ttk.Label(right, text="", wraplength=600, foreground="#0a7a52")
+        self.hint.pack(anchor="w", pady=(10, 0))
+
+        self.bottom = ttk.Frame(self.vpaned, padding=(10, 0, 10, 10))
+        self.vpaned.add(self.bottom, minsize=200)
 
         console = ttk.Frame(self.bottom)
         console.pack(side="left", fill="both", expand=True)
 
-        bar = ttk.Frame(console)
-        bar.pack(fill="x", pady=(4, 8))
-        self.btn_start = ttk.Button(bar, text="开始执行", command=self._start, width=14)
+        action_bar = ttk.Frame(console)
+        action_bar.pack(fill="x", pady=(4, 8))
+        self.btn_start = ttk.Button(action_bar, text="开始执行", command=self._start, width=14)
         self.btn_start.pack(side="left")
-        self.btn_stop = ttk.Button(bar, text="停止", command=self._stop, width=10, state="disabled")
+        self.btn_stop = ttk.Button(action_bar, text="停止", command=self._stop,
+                                   width=10, state="disabled")
         self.btn_stop.pack(side="left", padx=8)
-        ttk.Button(bar, text="清空日志", command=self._clear, width=10).pack(side="left")
+        ttk.Button(action_bar, text="清空日志", command=self._clear, width=10).pack(side="left")
 
-        self.log = scrolledtext.ScrolledText(console, height=13, font=("Consolas", 9),
-                                             state="disabled", wrap="word")
-        self.log.pack(fill="both", expand=True)
+        # 每台设备一个日志标签页；辅助操作（无 slot）进「通用」页
+        self.logbook = ttk.Notebook(console)
+        self.logbook.pack(fill="both", expand=True)
+        # 点日志页标签切设备：开始/停止、参数、画面都跟着这一页的设备走，
+        # 否则按钮永远操作 self.slot 里那台，看着就像"不跟控制台走"
+        self.logbook.bind("<<NotebookTabChanged>>", self._on_log_tab)
+        self._log_widget(None)
 
 
 
@@ -979,34 +1107,61 @@ class App:
         self.dev_btns.clear()
         if not self.dev_list:
             ttk.Label(self.devbar,
-                      text="未发现设备 —— 插好线后点右上「刷新设备」",
+                      text="未发现设备 —— 插好线后点右上「刷新连接」",
                       foreground="#c0392b").pack(side="left")
             return
         for d in self.dev_list:
             slot = d["slot"]
-            txt = f"{'●' if d.get('online') else '○'} {d.get('name') or '?'}   :{devices.port_of(slot)}"
+            wda_bad = d.get("wda_ok") is False
+            tail = "  WDA未通" if wda_bad else ""
+            txt = f"{'●' if d.get('online') else '○'} {d.get('name') or '?'}   :{devices.port_of(slot)}{tail}"
             b = tk.Button(self.devbar, text=txt, relief="flat", bd=0,
                           padx=12, pady=5, font=("Microsoft YaHei UI", 9),
                           cursor="hand2",
                           command=lambda s=slot: self._pick_device(s))
             b.pack(side="left", padx=(0, 8))
             self.dev_btns[slot] = b
+            if hasattr(self, "logbook") and slot in self.log_tabs:
+                self.logbook.tab(
+                    self.log_tabs[slot],
+                    text=f"slot{slot} {d.get('name') or ''}".strip())
         self._paint_devices()
 
     def _paint_devices(self):
         for slot, b in self.dev_btns.items():
+            item = self._dev_item(slot)
+            wda_bad = bool(item and item.get("wda_ok") is False)
             r = self.task_runners.get(slot)
             running = bool(r and r.running())
             if slot == self.slot:
                 b.configure(bg="#e8f0fe", fg="#1f3d5c", relief="solid", bd=1)
+            elif running:
+                b.configure(bg="#fdf0e3", fg="#7a4510", relief="flat", bd=0)
+            elif wda_bad:
+                b.configure(bg="#f0f1f3", fg="#c0392b", relief="flat", bd=0)
             else:
-                b.configure(bg="#f0f1f3" if not running else "#fdf0e3",
-                            fg="#555" if not running else "#7a4510", relief="flat", bd=0)
+                b.configure(bg="#f0f1f3", fg="#555", relief="flat", bd=0)
+
+    def _sync_action_buttons(self, slot=None):
+        """「开始执行 / 停止」跟着当前选中的设备走。
+
+        这两个按钮是全局一份的，而任务是按 slot 各跑各的：以前只有点开始的那一刻
+        改一次状态，之后切设备（或另一台先跑完）就不对齐了 —— 8100 在跑，切到 8101
+        看到的还是「停止」可用、「开始」灰着，反过来也一样。
+        """
+        slot = self.slot if slot is None else slot
+        r = self.task_runners.get(slot)
+        running = bool(r and r.running())
+        self.btn_start.configure(state="disabled" if running else "normal")
+        self.btn_stop.configure(state="normal" if running else "disabled")
+        self.status.configure(text="运行中" if running else "就绪",
+                              foreground="#0a7a52" if running else "#555")
 
     def _pick_device(self, slot):
         if slot == self.slot:
             return
         self.slot = slot
+        self.logbook.select(self._log_widget(slot))
         self._paint_devices()
         # 画面预览跟着切端口重开
         if self.preview is not None:
@@ -1014,11 +1169,17 @@ class App:
             self._toggle_preview()
         name = (self._dev_item(slot) or {}).get("name") or f"slot{slot}"
         self._log(f"切到 {name}（slot{slot} · :{devices.port_of(slot)}）")
+        # 参数区跟着设备重画：每台各记各的，切过去看到的就是这台上次填的值
+        self._select(self.current)
+        self._sync_action_buttons(slot)
 
     def _refresh_devices(self):
         self._sync_devices()
+        for d in self.dev_list:
+            d["wda_ok"] = devices.wda_alive(d["slot"])
         self._render_devices()
-        self._log(f"设备刷新：{len(self.dev_list)} 台在线")
+        ok = sum(1 for d in self.dev_list if d.get("wda_ok"))
+        self._log(f"连接刷新：{len(self.dev_list)} 台在线，WDA 通 {ok} 台")
 
     def _load_dynamic(self):
         """合并内置任务与注册表登记的录制任务。"""
@@ -1059,7 +1220,7 @@ class App:
                 "name": nm,
                 "desc": f"整条链：{brief}",
                 "fields": [],
-                "hint": "按顺序跑；每步跑满设定分钟、跑完当前一条或一轮自己退出，"
+                "hint": "按顺序跑；填分钟的步骤跑满设定时间自己退出，留空的步骤跑一遍即退；"
                         "步间清后台，由下一个任务自己拉起 App 并回到自己的起始页。",
                 "cmd": (lambda v, n=nm: [PY, os.path.join(ROOT, "core", "combo.py"), n]),
             })
@@ -1109,24 +1270,27 @@ class App:
         if not op["fields"]:
             ttk.Label(self.form, text="（这个任务不需要参数）", foreground="#999").grid(row=0, column=0, sticky="w")
             return
-        mem = self.params.get(op["name"], {})
+        mem = (self.params.get(self._param_key(op["name"], self.slot))
+               or self.params.get(op["name"], {}))
+        self.form.columnconfigure(0, minsize=190)
         for r, f in enumerate(op["fields"]):
-            ttk.Label(self.form, text=f["label"]).grid(row=r, column=0, sticky="nw", pady=5)
+            ttk.Label(self.form, text=f["label"], width=26, anchor="w").grid(
+                row=r, column=0, sticky="nw", pady=4)
             default = str(mem.get(f["key"], f.get("default", "")))
             if f.get("kind") == "time":
                 e = TimeWheel(self.form, default)
-                e.grid(row=r, column=1, sticky="w", padx=10, pady=6)
+                e.grid(row=r, column=1, sticky="w", padx=8, pady=4)
             elif f.get("kind") == "choice":
                 labels = f.get("value_labels") or {}
                 vals = f.get("values") or []
                 e = ttk.Combobox(self.form, values=[labels.get(v, v) for v in vals],
                                  width=f.get("width", 12), state="readonly")
                 e.set(labels.get(default, default))
-                e.grid(row=r, column=1, sticky="w", padx=10, pady=5)
+                e.grid(row=r, column=1, sticky="w", padx=8, pady=4)
             else:
                 e = ttk.Entry(self.form, width=f.get("width", 10))
                 e.insert(0, default)
-                e.grid(row=r, column=1, sticky="w", padx=10, pady=5)
+                e.grid(row=r, column=1, sticky="w", padx=8, pady=4)
             self.entries[f["key"]] = e
             btn = f.get("btn")
             if btn:
@@ -1223,15 +1387,15 @@ class App:
                       foreground="#999").grid(row=0, column=0, sticky="w")
             return
         for i, s in enumerate(self.combo_steps, 1):
-            box = ttk.LabelFrame(self.form, text=f"第 {i} 步", padding=(8, 6))
-            box.grid(row=i - 1, column=0, sticky="ew", pady=3)
+            box = ttk.LabelFrame(self.form, text=f"第 {i} 步", padding=(8, 5))
+            box.grid(row=i - 1, column=0, sticky="ew", pady=2)
             top = ttk.Frame(box)
             top.pack(fill="x")
             ttk.Label(top, text="任务").pack(side="left")
             cb = ttk.Combobox(top, values=self.task_names, width=17, state="readonly")
             cb.set(s.get("task", ""))
             cb.pack(side="left", padx=(4, 10))
-            ttk.Label(top, text="分钟").pack(side="left")
+            ttk.Label(top, text="分钟(空=一遍)").pack(side="left")
             mn = ttk.Entry(top, width=6)
             mn.insert(0, "" if s.get("minutes") in (None, "") else str(s.get("minutes")))
             mn.pack(side="left", padx=(4, 10))
@@ -1256,14 +1420,16 @@ class App:
         for i, s in enumerate(self.combo_steps, 1):
             h = self.entries[str(i)]
             raw = h["minutes"].get().strip()
-            try:
-                mins = float(raw)
-            except ValueError:
-                messagebox.showwarning("分钟不对", f"第 {i} 步的分钟要填数字。")
-                return False
-            if mins < 1:
-                messagebox.showwarning("分钟太小", f"第 {i} 步至少 1 分钟，填 0 会进不到下一步。")
-                return False
+            mins = None
+            if raw:
+                try:
+                    mins = float(raw)
+                except ValueError:
+                    messagebox.showwarning("分钟不对", f"第 {i} 步的分钟要填数字，或留空跑一遍。")
+                    return False
+                if mins < 1:
+                    messagebox.showwarning("分钟太小", f"第 {i} 步至少 1 分钟；只想跑一遍就留空。")
+                    return False
             params = self._grab_params(str(i))
             params.pop("app", None)          # App 走专位，别混进参数
             steps.append({"task": h["task"].get(), "minutes": mins,
@@ -1278,10 +1444,16 @@ class App:
         self._log(f"组合已更新：{cfg['name']}（{len(steps)} 步）")
         return True
 
-    def _values(self):
+    def _values(self, slot=None):
         op = self.all_ops[self.current]
         if op.get("kind") == "combo":
             return {}
+        if slot is not None and slot != self.slot:
+            # 「全部开始」时这台不是当前选中的设备，界面表单不是它的值，
+            # 只能用它自己记住的那份参数。
+            mem = self.params.get(self._param_key(op["name"], slot)) or {}
+            return {f["key"]: str(mem.get(f["key"], f.get("default", "")) or "")
+                    for f in op["fields"]}
         out = {}
         for f in op["fields"]:
             w = self.entries[f["key"]]
@@ -1302,7 +1474,7 @@ class App:
         op = self.all_ops[self.current]
         if op.get("kind") == "combo" and not self._save_combo_from_form(op):
             return
-        vals = self._values()
+        vals = self._values(slot)
         for f in op["fields"]:
             if not vals.get(f["key"]) and not f.get("optional"):
                 messagebox.showwarning("参数不全", f"「{f['label']}」不能为空")
@@ -1313,7 +1485,7 @@ class App:
             messagebox.showerror("参数错误", str(e))
             return
         if op.get("kind") != "combo":
-            self.params[op["name"]] = vals
+            self.params[self._param_key(op["name"], slot)] = vals
             self._save_params()
         self._log(f"\n>>> {op['group']} / {op['name']}", slot)
         self._log("    " + " ".join(str(c) for c in cmd[1:]), slot)
@@ -1321,13 +1493,11 @@ class App:
         # 每台设备注入自己那套 WDA 端口 / UDID，子进程之间完全隔离
         extra.update(devices.env_for(slot, self._dev_item(slot) or {}))
         if runner.start(cmd, extra_env=extra):
-            self.btn_start.configure(state="disabled")
-            self.btn_stop.configure(state="normal")
-            self.status.configure(text="运行中", foreground="#0a7a52")
+            self._sync_action_buttons(slot)
             self._paint_devices()
 
     def _start_all(self):
-        """所有在线设备一起跑当前选中的任务（参数共用一套）。"""
+        """所有在线设备一起跑当前选中的任务（每台用自己记住的参数）。"""
         if not self.dev_list:
             self._log("没有设备，无法全部开始")
             return
@@ -1340,14 +1510,14 @@ class App:
         for slot, r in self.task_runners.items():
             if r.running():
                 r.stop()
-                self._log(f"已请求停止 slot{slot}")
+                self._log(f"已请求停止 slot{slot}", slot)
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
         self._paint_devices()
 
     def _stop(self):
         self._runner_for(self.slot).stop()
-        self._log("—— 已请求停止 ——")
+        self._log("—— 已请求停止 ——", self.slot)
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
         self.status.configure(text="设备：未检查", foreground="#888")
@@ -1424,32 +1594,76 @@ class App:
             self.status.configure(text="解锁中", foreground="#888")
         os.environ.pop("UNLOCK_PIN", None)
 
+    def _log_widget(self, slot):
+        """按 slot 懒建日志标签页；slot=None 进「通用」页。"""
+        key = "__general__" if slot is None else slot
+        if key in self.log_tabs:
+            return self.log_tabs[key]
+        if slot is None:
+            title = "通用"
+        else:
+            item = self._dev_item(slot) or {}
+            title = f"slot{slot} {item.get('name') or ''}".strip()
+        box = scrolledtext.ScrolledText(self.logbook, height=13, relief="flat",
+                                        borderwidth=1, highlightthickness=1,
+                                        font=("Consolas", 9), state="disabled", wrap="word")
+        self.logbook.add(box, text=title)
+        self.log_tabs[key] = box
+        return box
+
+    def _on_log_tab(self, _evt=None):
+        """日志页被切换时，把当前设备同步成这一页对应的 slot。"""
+        try:
+            box = self._current_log_widget()
+        except Exception:
+            return
+        slot = next((k for k, v in self.log_tabs.items() if v is box), None)
+        if slot is None or slot == "__general__" or slot == self.slot:
+            return
+        self.slot = slot
+        self._paint_devices()
+        if self.preview is not None:
+            self._toggle_preview()
+            self._toggle_preview()
+        name = (self._dev_item(slot) or {}).get("name") or f"slot{slot}"
+        self._log(f"切到 {name}（slot{slot} · :{devices.port_of(slot)}）")
+        # 参数区跟着设备重画：每台各记各的，切过去看到的就是这台上次填的值
+        self._select(self.current)
+        self._sync_action_buttons(slot)
+
+    def _current_log_widget(self):
+        idx = self.logbook.index(self.logbook.select())
+        for box in self.log_tabs.values():
+            if self.logbook.index(box) == idx:
+                return box
+        return next(iter(self.log_tabs.values()))
+
     def _clear(self):
-        self.log.configure(state="normal")
-        self.log.delete("1.0", "end")
-        self.log.configure(state="disabled")
+        box = self._current_log_widget()
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.configure(state="disabled")
 
     def _log(self, text, slot=None):
-        self.queue.put(f"[{slot}] {text}" if slot is not None else text)
+        self.queue.put((slot, text))
 
     def _drain(self):
         try:
             while True:
-                line = self.queue.get_nowait()
-                self.log.configure(state="normal")
-                self.log.insert("end", line + "\n")
-                self.log.see("end")
-                self.log.configure(state="disabled")
+                slot, line = self.queue.get_nowait()
+                box = self._log_widget(slot)
+                box.configure(state="normal")
+                box.insert("end", line + "\n")
+                box.see("end")
+                box.configure(state="disabled")
                 s = line.strip()
                 if s == "OK":
                     self.status.configure(text="设备：在线", foreground="#0a7a52")
                 elif s == "FAILED":
                     self.status.configure(text="设备：不在线", foreground="#c0392b")
                 if "进程结束" in line:
-                    # 还有别的设备在跑就别放开「开始」
-                    if not any(r.running() for r in self.task_runners.values()):
-                        self.btn_start.configure(state="normal")
-                        self.btn_stop.configure(state="disabled")
+                    # 按钮只反映「当前选中设备」的状态，别的设备跑不跑不影响它
+                    self._sync_action_buttons()
                     self._paint_devices()
         except queue.Empty:
             pass

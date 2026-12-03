@@ -28,6 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "core"))
 
 import quick
+import screen
 import ocr as ocr_mod
 import issue_checker as checker_mod
 from guard import IssueGuard
@@ -251,12 +252,14 @@ def _is_ad(items):
 
 def _seek_drag(drag_y):
     # 单请求完整手势：压住进度条→短停→极小右移→停留调出浮层→松开。
+    dx0, dy = int(screen.sx(207)), int(screen.sy(drag_y))
+    dx1 = int(screen.sx(227))
     acts = [{"type": "pointer", "id": "finger1", "parameters": {"pointerType": "touch"},
              "actions": [
-                 {"type": "pointerMove", "duration": 0, "x": 207, "y": drag_y},
+                 {"type": "pointerMove", "duration": 0, "x": dx0, "y": dy},
                  {"type": "pointerDown", "button": 0},
                  {"type": "pause", "duration": 200},
-                 {"type": "pointerMove", "duration": 120, "x": 227, "y": drag_y},
+                 {"type": "pointerMove", "duration": 120, "x": dx1, "y": dy},
                  {"type": "pause", "duration": 600},
                  {"type": "pointerUp", "button": 0}]}]
     quick._actions(acts)
@@ -428,6 +431,24 @@ def _search_state(items, kw):
     return "none"
 
 
+def _search_ui():
+    """返回 (顶部搜索入口, 搜索页输入框) 的设备真实坐标，拿不到的给 None。
+
+    8100 标定是 (380, 55)；8101 实测在 (364, 81)，等比缩放只会算成 (361, 52)，
+    正好落在状态栏上，点一次空一次。source 里有稳定的按钮 id 和 TextField，直接用它。
+    """
+    entry = box = None
+    for n in _src_nodes():
+        nm = n["name"] or ""
+        ty = n["type"] or ""
+        x, y = n["pt"]
+        if entry is None and y < 150 and ("right_button_search" in nm or nm == "搜索"):
+            entry = (x, y)
+        if box is None and y < 200 and ty.endswith("TextField"):
+            box = (x, y)
+    return entry, box
+
+
 def do_search(kw):
     """首页 → 搜索关键词 → 结果页；输入后优先随机采纳一条相关联想词，全程校验。
 
@@ -437,9 +458,13 @@ def do_search(kw):
         if attempt == 2:
             back_home()                  # 前两次就在当前页点（每个 tab 顶部都有搜索图标），最后一次才回首页兜底
             time.sleep(0.5)
+        entry, _ = _search_ui()
         opened = _at_search(shot_items())   # 已经在搜索页就别再点图标（会点到「搜索」按钮直接搜空词）
         for _ in range(0 if opened else 2):
-            quick.tap2(*S_ICON)
+            if entry:
+                _tap_pt(entry)
+            else:
+                quick.tap2(*S_ICON)
             time.sleep(0.6)
             if _at_search(shot_items()):
                 opened = True
@@ -449,7 +474,11 @@ def do_search(kw):
             log(f"第 {attempt + 1} 次进不了搜索页，重试")
             continue
         GUARD.check_and_handle()
-        quick.tap2(*S_BOX)
+        _, box = _search_ui()
+        if box:
+            _tap_pt(box)
+        else:
+            quick.tap2(*S_BOX)
         time.sleep(TAP_GAP)
         _fill_search_box(kw)
         time.sleep(POST_OPEN + 0.5)  # 等下拉联想
@@ -469,7 +498,10 @@ def do_search(kw):
             log(f"采纳联想词「{sug.text}」（原词「{kw}」）")
             time.sleep(TAP_GAP + 0.7)   # 点联想词后结果页要重新加载，0.3 常来不及
         else:
-            quick.tap2(*S_BTN)
+            if entry:
+                _tap_pt(entry)
+            else:
+                quick.tap2(*S_BTN)
             log(f"没有相关联想词，直接搜「{kw}」")
             time.sleep(POST_OPEN + 0.4)
         GUARD.check_and_handle()
@@ -502,11 +534,67 @@ def watch_one():
     time.sleep(FALLBACK_HOLD)
 
 
+def _src_nodes():
+    """拉一次 source 解析成节点表（pt 是设备真实坐标，不做换算）。"""
+    import tempfile
+    import xml.etree.ElementTree as ET
+    p = os.path.join(tempfile.gettempdir(), "yh_src.xml")
+    try:
+        quick.source(p)
+        root = ET.parse(p).getroot()
+    except Exception:
+        return []
+    out = []
+    for n in root.iter():
+        a = n.attrib
+        if "x" not in a or "y" not in a:
+            continue
+        try:
+            x = float(a["x"]); y = float(a["y"])
+            w = float(a.get("width", 0)); h = float(a.get("height", 0))
+        except ValueError:
+            continue
+        out.append({"type": a.get("type", ""), "name": a.get("name", ""),
+                    "value": a.get("value", ""), "label": a.get("label", ""),
+                    "pt": (x + w / 2.0, y + h / 2.0)})
+    return out
+
+
+def _tap_pt(pos):
+    """按设备真实坐标点击。
+
+    8101 的 WDA 没有 /wda/touch/perform（直接 404），quick.tap 会静默失败，
+    所以统一走 tap2 的 element 通道：坐标先反算回 414 基准，出口由 tap2 再缩放，
+    同一比例下数值不变，但能拿到 tap2 的自愈重试。
+    """
+    quick.tap2(*screen.inv(pos))
+
+
+def _right_btn(kind):
+    """右侧竖排按钮（LIKE/COMMENT/COLLECT/SHARE）真实坐标，返回 (x, y, node) 或 None。
+
+    8101 上点赞在 y=455、评论在 y=525，按 414×896 等比缩放只算出 420 / 475，
+    评论会直接点空。这里按 source 的 name 取真实位置，常量只做兜底。
+    """
+    for n in _src_nodes():
+        if n["name"] == kind or n["name"].startswith(kind):
+            return (n["pt"][0], n["pt"][1], n)
+    return None
+
+
 def do_like():
     """概率点赞；已赞过的不重复点。"""
     if not ENABLE_LIKE or random.random() > LIKE_PROB:
         return
-    quick.tap2(*C_LIKE)
+    hit = _right_btn("LIKE")
+    if hit:
+        blob = (hit[2]["value"] or "") + (hit[2]["label"] or "") + (hit[2]["name"] or "")
+        if "未点赞" not in blob:
+            log("这条已经点过赞，跳过")
+            return
+        _tap_pt((hit[0], hit[1]))
+    else:
+        quick.tap2(*C_LIKE)
     time.sleep(TAP_GAP)
     log("已点赞")
 
@@ -517,7 +605,8 @@ def do_comment():
         return
     log("打开评论面板")
 
-    quick.tap2(*C_COMMENT)
+    hit = _right_btn("COMMENT")
+    _tap_pt((hit[0], hit[1])) if hit else quick.tap2(*C_COMMENT)
     time.sleep(POST_OPEN)
 
     quick.tap2(*C_COMMENT_INPUT)
@@ -538,8 +627,20 @@ def do_comment():
 
 
 def _tap_back_arrow():
-    """点左上返回箭头（快手播放页 / 结果页边缘右滑手势退不出，必须点箭头）。"""
-    quick.tap2(*C_BACK)
+    """点左上返回箭头（快手播放页 / 结果页边缘右滑手势退不出，必须点箭头）。
+
+    8101 上箭头实际在 (31, 81)，按 414 基准缩放只算到 (25, 57)，同样会点空；
+    优先按 source 的 common nav back 节点点，认不到才用常量兜底。
+    """
+    pos = None
+    for n in _src_nodes():
+        if "nav back" in (n["name"] or "") and n["pt"][0] < 120 and n["pt"][1] < 160:
+            pos = n["pt"]
+            break
+    if pos:
+        _tap_pt(pos)
+    else:
+        quick.tap2(*C_BACK)
     time.sleep(POST_OPEN)
 
 

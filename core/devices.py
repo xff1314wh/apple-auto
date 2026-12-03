@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REG_FILE = os.path.join(ROOT, "data", "devices.json")
@@ -52,6 +53,31 @@ def port_of(slot: int) -> int:
 
 def mjpeg_of(slot: int) -> int:
     return MJPEG_BASE + int(slot)
+
+
+def wda_alive(slot: int, timeout: float = 2.5, retries: int = 1) -> bool:
+    """探本机 WDA 端口是否活着：只 GET /status，不建 session、不读 sid 文件。
+
+    用于 GUI 刷新连接时区分「USB 插着」和「WDA 服务真的通」。
+    WDA 在拉大页 source / 截图时会短暂排队，1.5s 单次探测会误判成"挂了"，
+    所以给一次重试；仍失败才认为不通。
+    """
+    import urllib.error
+    import urllib.request
+
+    url = f"http://127.0.0.1:{port_of(slot)}/status"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for i in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with opener.open(req, timeout=timeout) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            pass
+        if i < retries:
+            time.sleep(0.3)
+    return False
 
 
 def env_for(slot: int, item: dict = None) -> dict:

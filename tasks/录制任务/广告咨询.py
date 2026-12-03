@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import time
+import json
 import random
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "core"))
 
 import quick
+import screen
 import ocr as ocr_mod
 import issue_checker as checker_mod
 import handoff
@@ -29,8 +31,27 @@ from guard import IssueGuard
 # 在线聊天发送的咨询话术（1 句）
 CONSULT_TEXT = "你好，课程怎么收费？想了解一下。"
 
-# 通用留资表单：随机手机号号段（后 8 位随机，凑满 11 位）
-PHONE_PREFIXES = ["138", "139", "135", "136", "137", "150", "151", "158", "159", "188"]
+# 通用留资表单：随机手机号号段。只放真实在用的段（移动 / 联通 / 电信 / 广电），
+# 原来那 10 个全是移动、且集中在 13x/15x/188，连着填几条一眼就是假的。
+PHONE_PREFIXES = [
+    # 移动
+    "134", "135", "136", "137", "138", "139", "150", "151", "152",
+    "157", "158", "159", "182", "183", "184", "187", "188",
+    # 联通
+    "130", "131", "132", "155", "156", "185", "186",
+    # 电信
+    "133", "153", "180", "181", "189",
+]
+# 说明：147/178/195/198（移动数据卡、新段）、145/166/167/175/176/196（联通新段）、
+# 149/173/177/191/199（电信数据卡、新段）、192（广电）都是真实号段，但日常少见，
+# 填表时会显得不像真人手机号，所以不放进随机池。
+# 一眼假的尾号：豹子号、顺子号、回文顺子。真实号码里几乎不会连着出现
+_PHONE_BAD_TAIL = {
+    "0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999",
+    "1234", "2345", "3456", "4567", "5678", "6789", "0123",
+    "4321", "5432", "6543", "7654", "8765", "9876", "3210",
+}
+_PHONE_USED = set()   # 本次进程里已经用过的号，重试/多轮也不会重复提交
 # 单选卡片常见选项文案关键词
 OPTION_WORDS = ["本人", "孩子", "岁", "度", "颗", "以内", "以上", "不确定", "男性", "女性", "男", "女", "是", "否"]
 # 同一块单选里想优先点哪个：命中这些词就点它，否则点第一个。留空 = 一律点第一个。
@@ -186,8 +207,18 @@ CONSULT_BTNS = ["立即咨询", "在线咨询", "免费咨询", "免费预约", 
                 "点击并浏览", "浏览15秒", "浏览 15 秒"]
 # 判定层专用的窄词表：只认「能点进会话」的咨询入口。
 # 不含预约（可能弹日期选择）、不含购买/浏览（那属于商品页与激励弹层）。
+# 快手自家活动页（每日打卡 / 白拿好礼 / 开启挑战）：超长 H5，左上角只有一个
+# 画出来的返回箭头，source 里没有 name，OCR 也读不出，只能按固定坐标退。
+_KS_WEB_WORDS = ("白拿好礼", "每日打卡", "打卡365天", "打卡90天", "开启挑战",
+                 "爆款推荐", "去看看其他白拿好礼", "完成365天打卡任务")
+C_KS_BACK = (26, 70)
+
 _DETAIL_ENDS = ["查看详情", "去看看", "立即查看", "了解更多",
                 "免费试听", "免费体验", "到店礼"]
+# 应用下载落地页的 CTA：播放页不可能有下载按钮，出现它就说明人已经在落地页
+_APP_CTA_WORDS = ("立即下载", "去下载", "免费下载", "下载app", "下载App",
+                  "立即安装", "去安装", "打开app", "打开App")
+
 CONSULT_ONLY = ["立即咨询", "在线咨询", "免费咨询", "预约咨询",
                 "免费预约", "立即预约", "预约体验", "马上预约",
                 "免费申请", "在线申请", "测评申请"]
@@ -209,6 +240,8 @@ C_CONSULT_FOLDED = (207, 732)
 C_CONSULT_OPEN = (207, 834)
 # H5 顶部三按钮（source 实测中心）
 C_BACK = (31, 70)
+# H5 容器导航栏次左「×」：关掉整页（左「<」只退内部一层，弹层页按这个才出得去）
+C_H5_CLOSE = (78, 71)
 # 第三方 App 顶部「返回快手 / 快手极速版」小字条（左上角固定点，多帧 OCR 实测中心 ≈(46,38)）
 C_BACK_KS = (46, 38)
 # 播放页胶囊关闭 × 与激励弹窗「领取奖励」
@@ -368,6 +401,54 @@ def _xml_nodes():
 
 
 # 导航栏广告标识 / 反馈 / 更多图标（不是返回或关闭按钮），名字带这些词直接忽略
+# App Store 产品详情 / 截图画廊页特征词（这个页面只认「完成」，别的都不点）
+_APPSTORE_WORDS = ("App Store", "AppStore", "获取", "评分", "版本", "查看详情", "预览")
+
+
+def _looks_appstore(items):
+    """OCR 判定 App Store 产品详情页：右上角有「完成」，且画面带商店特征词。"""
+    if not any((it.text or "").strip() == "完成" and it.center[1] < 130 for it in items):
+        return False
+    return any(w in (it.text or "") for it in items for w in _APPSTORE_WORDS)
+
+
+def _appstore_nodes(nodes):
+    """source 里是否出现 App Store 系统页的容器 / 特征。"""
+    blob = " ".join((n["name"] or "") + " " + (n["value"] or "") for n in (nodes or []))
+    return ("ScreenshotsGalleryView" in blob or "StoreKit" in blob
+            or "AppStore" in blob or "App Store" in blob)
+
+
+def close_appstore(items=None, nodes=None):
+    """App Store 产品详情 / 截图画廊：只点「完成」退出，不做返回 / 手势。
+
+    「完成」的位置每版都不同（产品详情页实测在左侧 (35,103)，画廊页在右上
+    (383,85)），所以一律取 OCR 文字中心；OCR 漏字才退回 source 的 Button。
+    点完必须复核一次：还在 App Store 就返回 False 让上层放弃这一层，
+    绝不原地重试——原地反复点「完成」正是之前卡成死循环的原因。
+    """
+    items = items if items is not None else shot_items()
+    nodes = nodes if nodes is not None else _xml_nodes()
+    pos = None
+    cands = [it for it in items if (it.text or "").strip() == "完成"]
+    if cands:
+        pos = min(cands, key=lambda it: it.center[1]).center
+    if pos is None:
+        pos = next((n["center"] for n in nodes
+                    if n["type"] == "XCUIElementTypeButton"
+                    and "完成" in (n["name"] or "")), None)
+    if pos is None:
+        log("  App Store 页：没找到「完成」，不乱点")
+        return False
+    quick.tap2(int(pos[0]), int(pos[1]))
+    log(f"  App Store 页：点「完成」({int(pos[0])},{int(pos[1])}) 退出")
+    time.sleep(0.6)
+    if _looks_appstore(shot_items()):
+        log("  「完成」点了页面没退掉，放弃这层，不在原地重试")
+        return False
+    return True
+
+
 _AD_ICON_WORDS = ("negative", "feedback", "report", "warn", "alert", "info", "more", "share")
 
 
@@ -441,6 +522,48 @@ def _field_eid(placeholder):
     return None
 
 
+# 本轮有没有聚焦过输入框（= 有没有把键盘弹出来）。只有弹过才需要收，
+# 没弹过还去点「完成」，容易点到页面自己的按钮。
+_KB_OPENED = False
+
+
+def _kb_done_button(nodes):
+    """找键盘自带工具条上的「完成 / Done」。
+
+    iOS 键盘上方那条 accessory bar 固定带一个「完成」，点它是最干净的方式：
+    不用点空白、不会误触页面元素。约束 y > 380（屏幕下半部分），避免命中的是
+    页面自己的「完成」（App Store 左上角那个）。
+    """
+    for n in nodes or []:
+        if n.get("type") != "XCUIElementTypeButton":
+            continue
+        t = ((n.get("name") or "") + " " + (n.get("value") or "")).replace(" ", "")
+        if t in ("完成", "Done", "收起", "收起键盘") and n["center"][1] > 380:
+            return n
+    return None
+
+
+def _hide_keyboard(settle=0.6):
+    """前置动作弹过键盘，就点键盘上的「完成」把它收起来，然后等一下。
+
+    只做这一件事：不点空白、也不信 keyboard/dismiss 的返回值（实测它返回成功
+    但键盘不动）。键盘弹着时整页上移 200pt，提交按钮要么被盖住、要么坐标对不上，
+    这时候点提交就是空点。
+    """
+    global _KB_OPENED
+    if not _KB_OPENED:
+        return True                          # 这轮没弹过键盘，不用收
+    _KB_OPENED = False
+    btn = _kb_done_button(_xml_nodes())
+    if btn is None:
+        log("  没找到键盘上的「完成」，跳过收键盘")
+        return True
+    quick.tap2(*[int(v) for v in btn["center"]])
+    log("  键盘收起了（点「完成」%d,%d）" % (int(btn["center"][0]), int(btn["center"][1])))
+    time.sleep(settle)
+    return True
+
+
 def _fill_field(n, text, eid=None):
     """聚焦并写入一个输入框，成功返回 True。
 
@@ -448,6 +571,8 @@ def _fill_field(n, text, eid=None):
     但读回没变）。可靠链路是「标准 clear 端点清空 → 真实键盘输入」，
     set_value 只在拿不到 element id、只能按坐标时作兜底。
     """
+    global _KB_OPENED
+    _KB_OPENED = True          # 聚焦输入框 → 键盘弹出来了，收尾要记得收
     target = _field_eid(n["placeholder"] or n["value"]) or eid
     if target:
         quick.click(target)
@@ -590,6 +715,30 @@ def _ocr_live(items):
     return sum(1 for w in LIVE_OCR_WEAK if w in text) >= 2
 
 
+# 规则说明页：标题在页面顶部才算；广告页底部那行「①规则说明」是入口，不是规则页
+_RULES_WORDS = ("规则说明", "活动规则", "金币规则", "规则详情", "活动细则", "任务规则")
+_RULES_CLOSE = ("我知道了", "知道了", "关闭", "返回", "返回快手")
+
+
+def _looks_rules(items):
+    t = hit(items, _RULES_WORDS)
+    return t is not None and t.center[1] < 240
+
+
+def close_rules(items=None):
+    """退出规则说明层：先点「我知道了 / 关闭」，没有就点左上返回。"""
+    items = items if items is not None else shot_items()
+    btn = hit(items, _RULES_CLOSE)
+    if btn is not None and btn.center[1] > 120:
+        quick.tap2(*[int(v) for v in btn.center])
+        log(f"  规则说明：点「{btn.text[:10]}」关闭")
+    else:
+        quick.tap2(*C_BACK)
+        log("  规则说明：点左上返回")
+    time.sleep(0.7)
+    return True
+
+
 def classify(items, nodes=None):
     """落地页 / 播放页类型判定。返回类型字符串。
 
@@ -603,8 +752,14 @@ def classify(items, nodes=None):
     # 快手任务中心：标题栏固定是「任务中心 + 金币商城 + 规则」，这一页里挂的第三方
     # 广告任务文案（如「去支付宝芭芭农场施肥」）会整条命中收银台词表里的「去支付」，
     # 让整页被判成收银台然后"不点击、等倒计时"，直接卡死在任务中心。页面本身先认出来。
-    if hit(items, ["任务中心"]) is not None and hit(items, ["金币商城"]) is not None:
+    if _is_center(items, nodes):
         return "center"
+    # 规则说明层：广告页底部那个「①规则说明」点开后会盖一层规则页。它顶部没有
+    # 胶囊也没有返回文字，但底下的倒计时胶囊仍在，光看胶囊会判成播放页，于是每轮
+    # 只会上滑切条 —— 上滑被规则层挡住，切不走也退不掉，就是死循环。
+    # 只认「标题在顶部」的那种：广告页底部那行「①规则说明」y 在 800 以上，不算。
+    if _looks_rules(items):
+        return "rules"
     # 播放被暂停会弹「再看N秒可得X金币 / 继续观看」：本质还是播放页。
     # 不先认出来，底部那行「免费咨询预约」会把它判成 consult，暂停弹窗永远没人点。
     if hit(items, RESUME_WORDS) is not None:
@@ -613,7 +768,8 @@ def classify(items, nodes=None):
     # 只在"长得像播放页"时多认一次顶部条，避免给每页都加一次 OCR。
     # 顶部挂胶囊就是播放页，这条优先走 source：快手把胶囊做成原生按钮，name 就是
     # 全文案，OCR 读不到（白细字 + 被大字压住）时节点照样拿得到。
-    if _capsule_from_nodes(nodes) is not None:
+    _cap = _capsule_from_nodes(nodes)
+    if _cap is not None and _capsule_pending(_cap.get("text")):
         return "player"
     if not _has_countdown_capsule(items) and _looks_like_player(items):
         if _is_capsule_text(_capsule_zone_text()):
@@ -623,10 +779,25 @@ def classify(items, nodes=None):
     # 反复返回，播放页上又没有返回箭头，就卡死在这页出不来。
     _ad_mark = hit(items, ["广告", "AD"])
     if _ad_mark is not None and _ad_mark.center[1] < 130:
-        return "player"
+        # 应用下载类广告落地页（点「完成」从 App Store 退回来就是它）右上角同样挂
+        # 「广告」角标，顶部还留着「已成功领取xx金币」的结算胶囊。这种页没有倒计时，
+        # 判播放页只会让 wait_countdown 两帧读空直接返回，白跑一轮。
+        _cap2 = _cap if _cap is not None else _capsule_from_nodes(nodes)
+        _settled = _cap2 is not None and not _capsule_pending(_cap2.get("text"))
+        if not (_settled and (hit(items, _APP_CTA_WORDS) or _source_hit(nodes, _APP_CTA_WORDS))):
+            return "player"
     # 收银台 / 下单浮层优先级最高：任何交互都可能触发付款
     if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
         return "pay"
+    # App Store 产品详情 / 截图画廊：系统 sheet 盖在落地页上，长相和落地页几乎一样
+    # （也有「获取 / 查看详情」）。必须在这里先认出来交给 close_appstore 点「完成」，
+    # 否则会被判成 detail/unknown 去空滑，怎么都退不出去。
+    if _appstore_nodes(nodes) or _looks_appstore(items):
+        return "appstore"
+    # 快手自家活动页（每日打卡/白拿好礼）：页面底部挂着「去看看其他白拿好礼」，
+    # 会被下面的 _DETAIL_ENDS 判成聚合列表页，然后一路点入口往里钻，退不出来。
+    if hit(items, _KS_WEB_WORDS) or _source_hit(nodes, _KS_WEB_WORDS):
+        return "ksweb"
     # 一屏挂 3 个以上卡片入口（了解更多 / 查看详情 / 去看看）一定是列表页，
     # 先认列表，别被某条广告文案里的商品词带到"不点击、只等倒计时"的死路
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 3:
@@ -650,8 +821,12 @@ def classify(items, nodes=None):
     # 底下的广告推广组件常带「立即咨询」，不先认播放页就会被判成咨询页再跑一轮。
     # 胶囊里的「已成功领取」说明奖励早就领完了，人已经点进落地页、胶囊只是残留在顶部；
     # 这种页面再判播放页会白等一轮 20 秒。只有还在倒计时（「后可领取」）才是真播放页。
-    if _has_countdown_capsule(items) and not (_countdown_done(items) and _landing_cta(items)):
-        return "player"
+    if _has_countdown_capsule(items):
+        # 胶囊已结算（已成功领取）= 这条广告看完了，人可能已经在广告落地页上
+        _settled_ocr = _countdown_done(items)
+        _looks_landing = (_landing_cta(items) or hit(items, _APP_CTA_WORDS) or _source_hit(nodes, _APP_CTA_WORDS))
+        if not (_settled_ocr and _looks_landing):
+            return "player"
     # 先看是不是能填的单页留资表单：商户聚合列表页底部常挂「手机号 + 提交」，这种要填表，
     # 不能再按 aggregate 跳过（否则页面明明有输入框却什么都不做）。
     if _is_lead_form(nodes, items) or hit(items, _LEAD_WORDS) or _source_hit(nodes, _LEAD_WORDS):
@@ -670,6 +845,8 @@ def classify(items, nodes=None):
         return "aggregate"
     # 任务中心（常叠一层翻倍/奖励弹层）：别落进 unknown 去空滑上报
     if hit(items, ["看广告得金币"]) and hit(items, ["领福利"]):
+        return "center"
+    if hit(items, ["任务中心"]) is not None:
         return "center"
     if hit(items, _PHONE_WORDS) or _source_hit(nodes, _PHONE_WORDS):
         return "phone"
@@ -764,6 +941,18 @@ def _looks_like_player(items):
     if hit(items, ["任务中心", "金币商城"]) is not None:
         return False
     return hit(items, ["AD", "广告"]) is not None or hit(items, _DETAIL_ENDS) is not None
+
+
+def _capsule_pending(text):
+    """顶部胶囊还有没有在倒计时。
+
+    「17s后可领取1875金币」「16s后领取观看福利」→ True（真播放页，视频没看完）。
+    「已成功领取1073金币」→ False：这是结算后的残留。人已经点进落地页、或从
+    App Store 点完「完成」退回来，胶囊还挂在顶部，这时候判播放页会白等一轮
+    （wait_countdown 读不到倒计时，两帧就返回，日志就是那条"两帧都没有倒计时胶囊"）。
+    """
+    t = (text or "").replace(" ", "")
+    return not ("成功领取" in t or "已领取" in t)
 
 
 def _has_countdown_capsule(items):
@@ -892,6 +1081,18 @@ def wait_countdown(max_wait=None):
             log("  倒计时已结束")
             return True
         if not _has_countdown_capsule(items):
+            # OCR 读不到胶囊时先问 source：胶囊是原生 Button，name 就是全文案，
+            # 视频大字压不住它。OCR 读空、source 里却明摆着「6s后可领取575金币」，
+            # 那就是还在倒计时 —— 这时候绝不能当成"不是播放页"直接返回，
+            # 否则 6 秒没走完就切下一条，这一条白看。
+            cap = _capsule_from_nodes()
+            if cap is not None:
+                if not _capsule_pending(cap.get("text")):
+                    log("  倒计时已结束（source：%s）" % (cap.get("text") or "")[:16])
+                    return True
+                frames = 0            # 还在倒计时，只是 OCR 没读到，继续等
+                items = shot_items()
+                continue
             # 全帧读不到胶囊（被视频大字压住）时补一次顶部条识别，否则只能空等到超时
             zone = _capsule_zone_text()
             if "成功领取" in zone:
@@ -964,9 +1165,28 @@ def handle_chat():
 
 
 def gen_phone():
-    """随机生成 11 位假手机号：号段前缀 + 后 8 位随机数字。"""
-    pre = random.choice(PHONE_PREFIXES)
-    return pre + "".join(random.choice("0123456789") for _ in range(8))
+    """随机生成 11 位手机号，尽量贴近真实号码。
+
+    真号结构是 3 位号段 + 4 位 HLR 地区码 + 4 位用户号：
+      - 号段取真实在用的（移动/联通/电信/广电都有），不再清一色 138/139；
+      - 4-7 位地区码取 1000-9999，真实号里这段几乎不会是 0000 这种；
+      - 末 4 位排除 0000 / 8888 / 1234 这类豹子顺子；
+      - 进程内去重，同一轮里不会两次填同一个号。
+    """
+    for _ in range(50):
+        num = (random.choice(PHONE_PREFIXES)
+               + "%04d" % random.randint(1000, 9999)
+               + "%04d" % random.randint(0, 9999))
+        if num[-4:] in _PHONE_BAD_TAIL or num in _PHONE_USED:
+            continue
+        _PHONE_USED.add(num)
+        return num
+    # 极端情况（连续 50 次都撞）兜一个不带豹子尾的
+    num = (random.choice(PHONE_PREFIXES)
+           + "%04d" % random.randint(1000, 9999)
+           + "%04d" % random.randint(1, 9998))
+    _PHONE_USED.add(num)
+    return num
 
 
 def gen_name():
@@ -1186,6 +1406,68 @@ def _grant_location(nodes):
 
 _LIST_TITLES = ("城市", "省份", "门店", "地区", "车型", "日期")
 
+# 下拉面板里要排除的非选项文字：字段标签、标题、面包屑、按钮/协议/倒计时、表单残留
+_PANEL_EXCLUDE = (
+    "请选择", "选择", "城市", "省份", "门店", "地区", "车型", "日期",
+    "姓名", "电话", "手机", "车系", "车款", "同意", "咨询", "限时",
+    "协议", "声明", "查看", "授权", "首付", "利息", "礼遇", "金融",
+    "列表", "款", "EV", "DM-i",
+)
+
+
+def _panel_options(items, used):
+    """从 OCR 项里筛出下拉面板候选选项（内容区、非排除词、未点过）。"""
+    out = []
+    for it in items:
+        t = (it.text or "").strip()
+        if not t or len(t) > 30:
+            continue
+        if it.center[1] < 300:                      # 顶部导航 / 表单上半区不算面板项
+            continue
+        if re.fullmatch(r"\d{7,}", t):             # 电话号等纯数字残留
+            continue
+        if any(k in t for k in _PANEL_EXCLUDE):
+            continue
+        if tuple(int(v) for v in it.center) in used:
+            continue
+        out.append(it)
+    return out
+
+
+# 省市两级选择加随机性：从 OCR 可见候选里随机挑，避免每条广告都选同一个城市
+_RANDOM_LEVELS = 2
+# 判定"这一级是省市列表"的特征字：省/市/自治区/特别行政区
+_REGION_MARKS = ("省", "市", "自治区", "特别行政区", "州", "盟", "旗")
+
+
+def _pick_panel_option(items, used, prefer=None, rnd=False):
+    """字段匹配优先；配不上取最上最左第一项（rnd=True 时在可见候选中随机）。"""
+    opts = _panel_options(items, used)
+    if not opts:
+        return None
+    if prefer:
+        hit = next((o for o in opts if any(w in (o.text or "") for w in prefer)), None)
+        if hit is not None:
+            return hit
+    if rnd and len(opts) > 1:
+        # 只对省市这类地区列表随机；车系、门店这类必须稳定的不掺随机
+        if sum(1 for o in opts if any(k in (o.text or "") for k in _REGION_MARKS)) * 2 >= len(opts):
+            return random.choice(opts)
+    return min(opts, key=lambda o: (o.center[1], o.center[0]))
+
+
+def _panel_open(items):
+    """下拉面板是否还开着：顶部标题 / 面包屑行仍在（y 415~490）。
+
+    门店选完面板关闭、选择写回表单后，这条面包屑消失；再 OCR 到的就是表单残留，
+    不能当选项继续点。
+    """
+    for it in items:
+        t = it.text or ""
+        if 415 <= it.center[1] <= 490 and (any(k in t for k in _LIST_TITLES) or "/" in t):
+            return True
+    return False
+
 
 def _sig(nodes):
     """节点签名集合，用来判断"这一级新出现了什么"。"""
@@ -1208,37 +1490,67 @@ def _new_first(nodes, base):
     return min(fresh, key=lambda n: (n["center"][1], n["center"][0]))
 
 
-def pick_select_first(max_levels=4):
-    """点开「请选择xxx」，逐级选列表第一项（省份→城市→门店这种多级也照点）。
+def pick_select_first(max_levels=4, prefer=None):
+    """点开「请选择xxx」，逐级选列表第一项：OCR 识别 + 字段匹配优先，配不上点第一个。
 
-    面板里的位置、层级数、每级几项都不写死：每级只认"这一级新冒出来的第一项"。
-    没有「请选择」类必选项的页面直接返回 False，不做任何点击。
+    流程：点开 → 授权浮层优先同意 → OCR 取候选点第一项 → sleep 0.5 → 再 OCR 下一级，
+    最多 max_levels 级。source 节点轨作兜底（WebView 封闭、OCR 漏字时）。
     """
     nodes = _xml_nodes()
     pos = _select_row(nodes)
     if pos is None:
-        return False
-    base = _sig(nodes)                 # 点开之前的基线
-    log(f"  必选下拉：点开 {pos}")
-    quick.tap2(*pos)
-    time.sleep(POST_OPEN)
-    nodes = _xml_nodes()
-    if _grant_location(nodes):
-        nodes = _xml_nodes()
-        pos = _select_row(nodes)
-        if pos is None:
+        # source 拿不到行（封闭 WebView）：OCR 找「请选择」占位词整行
+        items = shot_items()
+        row = hit(items, list(_SELECT_HINTS))
+        if row is None:
             return False
-        quick.tap2(*pos)               # 授权后要再点一次才弹列表
-        time.sleep(POST_OPEN)
-        nodes = _xml_nodes()
+        pos = row.center
+    log(f"  必选下拉：点开 {tuple(int(v) for v in pos)}")
+    quick.tap2(*pos)
+    time.sleep(0.5)
+
+    used = set()
+    base = _sig(_xml_nodes())
     for lv in range(max_levels):
-        first = _new_first(nodes, base)
-        if first is None:
-            break
-        log(f"  下拉第 {lv + 1} 级选「{first['name']}」")
-        quick.tap2(*first["center"])
-        time.sleep(POST_OPEN)
-        base = _sig(nodes)             # 本级列表成为下一级的基线
+        used.clear()                     # 已点项只在本级内去重，跨级同名（省/市同名）不误杀
+        nodes = _xml_nodes()
+        # 定位授权浮层只在首级点开时可能出现：轮询等待，出现就点同意（同意后按定位自动带出店）
+        if lv == 0:
+            for _ in range(6):
+                if _grant_location(nodes):
+                    time.sleep(0.5)
+                    nodes = _xml_nodes()
+                    if _select_row(nodes) is None:
+                        return True        # 授权后门店已按位置自动带出
+                    pos = _select_row(nodes)
+                    if pos is not None:
+                        quick.tap2(*pos)
+                        time.sleep(0.5)
+                    nodes = _xml_nodes()
+                    break
+                time.sleep(0.2)
+                nodes = _xml_nodes()
+
+        items = shot_items()
+        if lv > 0 and not _panel_open(items):
+            break                        # 上一级选完面板已关闭、选择已写回，停止继续选
+        opt = _pick_panel_option(items, used, prefer, rnd=(lv < _RANDOM_LEVELS))
+        if opt is not None:
+            log(f"  下拉第 {lv + 1} 级选「{opt.text}」{tuple(int(v) for v in opt.center)}")
+            used.add(tuple(int(v) for v in opt.center))
+            quick.tap2(*[int(v) for v in opt.center])
+            time.sleep(0.5)
+        else:
+            # OCR 漏识别：source 兜底取新出现的第一项
+            first = _new_first(nodes, base)
+            if first is None:
+                break
+            log(f"  下拉第 {lv + 1} 级选「{first['name']}」(source 兜底)")
+            used.add(tuple(int(v) for v in first["center"]))
+            quick.tap2(*first["center"])
+            time.sleep(0.5)
+
+        base = _sig(nodes)
         nodes = _xml_nodes()
     return True
 
@@ -1321,9 +1633,8 @@ def handle_lead():
                 filled_keys.add((kind, "", hint))
                 log(f"  source 兜底填入（{kind}）于 {f['center']}")
 
-            # 收键盘，避免遮挡协议行
-            quick.tap2(207, 150)
-            time.sleep(LEAD_GAP)
+            # 收键盘，避免遮挡协议行 / 下拉
+            _hide_keyboard()
 
             # 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项。
             # 必须放在收键盘之后：键盘弹出时整页上移 200pt，按坐标点会点到别的地方
@@ -1391,10 +1702,18 @@ def handle_lead():
                 if kind in ("skip", "text") or kind in filled_kinds:
                     continue
                 if kind == "phone":
-                    quick.tap2(*[int(v) for v in it.center])
-                    quick.keys(gen_phone())
+                    # 必须先清空再输入。这里原来是「点一下直接 keys」，框里如果已经
+                    # 有东西（常见是运营商前缀留下的一个 "1"，或上次填残的号），
+                    # 输入就是往后拼接 —— 拼出 "1138…" 这种 11 开头、12 位的号。
+                    # 拿不到元素句柄就没法清，宁可跳过这个字段，也不拼脏号。
+                    eid = _field_eid(it.text or "")
+                    if eid is None:
+                        log("  手机号框拿不到句柄，跳过（避免残留拼接成错误号码）")
+                        continue
+                    _fill_field({"placeholder": it.text or "", "value": "",
+                                 "center": it.center}, gen_phone(), eid)
                     filled_kinds.add("phone")
-                    log("  OCR 填入随机手机号")
+                    log("  OCR 填入随机手机号（已先清空）")
                 elif kind == "name":
                     quick.tap2(*[int(v) for v in it.center])
                     quick.keys(gen_name())
@@ -1539,14 +1858,20 @@ def _on_player(items):
     """
     if _is_pay(items) or _is_goods(items):
         return False
+    if _looks_rules(items):
+        return False
     if hit(items, _CHAT_WORDS) is not None:
         return False
     return _has_countdown_capsule(items)
 
 
-def _on_center(items):
-    """是否退回了任务中心（退过头的标志）。"""
-    return hit(items, ["领福利", "任务中心"]) is not None
+def _on_center(items, nodes=None):
+    """是否退回了任务中心（退过头的标志）。
+
+    新版任务中心的「领福利」按钮常被运营弹窗遮罩压暗、OCR 读不出，
+    所以再认一层标题栏结构：「任务中心 + 金币商城/规则」，不依赖列表行文案。
+    """
+    return _is_center(items, nodes)
 
 
 def handle_unknown(items, round_no, depth):
@@ -1662,6 +1987,76 @@ def _confirm_quit_by_nodes(nodes):
     return False
 
 
+def _unlock_pin():
+    """当前手机的锁屏密码。
+
+    优先级：环境变量 UNLOCK_PIN > data/unlock.json 的 pins[UDID] > pins[slotN] > pin。
+    两台机密码不同，按键区分，不能只放一个 pin。
+    """
+    pin = os.environ.get("UNLOCK_PIN", "").strip()
+    if pin:
+        return pin
+    try:
+        cfg = json.load(open(os.path.join(ROOT, "data", "unlock.json"), encoding="utf-8"))
+    except Exception:
+        return ""
+    pins = cfg.get("pins") or {}
+    udid = (getattr(quick, "UDID", "") or "").strip()
+    if udid and pins.get(udid):
+        return str(pins[udid]).strip()
+    slot = None
+    try:
+        reg = json.load(open(os.path.join(ROOT, "data", "devices.json"), encoding="utf-8"))
+        for d in reg:
+            if d.get("udid") == udid:
+                slot = d.get("slot")
+                break
+    except Exception:
+        pass
+    if slot is not None and pins.get("slot%s" % slot):
+        return str(pins["slot%s" % slot]).strip()
+    return str(cfg.get("pin") or "").strip()
+
+
+def ensure_unlocked():
+    """锁屏时先解锁。密码取环境变量 UNLOCK_PIN，没配就只点亮屏幕。
+
+    锁屏状态下 active_bundle() 报 springboard、app_activate 直接 400，
+    页面截出来是锁屏壁纸，OCR 什么都读不到——表现就是「连任务中心都认不出来」。
+    """
+    try:
+        if quick.is_locked() is False:
+            return True
+    except Exception:
+        pass
+    pin = _unlock_pin()
+    log("  手机处于锁屏" + ("，自动解锁" if pin else "（没有锁屏密码配置，只点亮屏幕）"))
+    try:
+        quick.wake()
+    except Exception as e:
+        log(f"  点亮失败：{type(e).__name__}")
+    time.sleep(1.0)
+    try:
+        if quick.is_locked() is False:
+            log("  已解锁")
+            return True
+    except Exception:
+        pass
+    if not pin:
+        return False
+    r = quick.unlock(pin)
+    time.sleep(0.5)
+    try:
+        if quick.is_locked() is False:
+            log("  已解锁")
+            return True
+    except Exception:
+        return True
+    log(f"  解锁未确认：{str(r)[:80]}")
+    log("  ！！手机锁着，后面所有页面判定都会失败：请设 UNLOCK_PIN 或写 data/unlock.json")
+    return False
+
+
 def _back_to_ks():
     """第三方 App 里回快手：只能回桌面再把快手切前台。
 
@@ -1724,6 +2119,25 @@ def close_ad(max_layers=8):
         if not _back_to_ks():
             return False
         nodes = _xml_nodes() or []
+
+        # App Store 产品详情 / 截图画廊是系统 sheet，盖在广告落地页上：
+        # 底层 WebView 仍然暴露「已成功领取…」，会被下面的播放页判定误认为已回到播放页
+        # 直接 return，页面就卡在画廊退不出去。所以这一层必须最先判、最先退，
+        # 规则只有一条——OCR 找到「完成」点掉，不做关闭/返回/手势。
+        _is_gallery = _appstore_nodes(nodes)
+        _g_shot = None
+        if not _is_gallery:
+            # source 认不出时用 OCR 兜底。只有页面疑似带「完成」按钮才取帧，
+            # 免得每层都白花一次 3 秒的整帧识别。
+            _maybe = (not nodes) or any((n["name"] or "").strip() == "完成" for n in nodes)
+            if _maybe:
+                _g_shot = shot_items()
+                _is_gallery = _looks_appstore(_g_shot)
+        if _is_gallery:
+            if not close_appstore(_g_shot, nodes):
+                return False
+            continue
+
         blob = " ".join(str(n["name"] or "") for n in nodes)
         # 直播间底部也有「说点什么…」输入框，会被下面那条词表误命中、当成"已经回到播放页"
         # 直接返回 True，结果一次返回都不点就被放过——这是直播页一直退不掉的真正原因。
@@ -1738,6 +2152,11 @@ def close_ad(max_layers=8):
         # 一个都不命中（封闭 WebView / 白屏）时它照样管用。
         # 这里必须挡，否则已经退到播放页还会接着点下一层，一路退过头到任务中心甚至退出信息流。
         if _capsule_from_nodes(nodes) is not None:
+            # 规则说明层盖在播放页上时，顶部胶囊还在底下，会被当"已回到播放页"
+            # 直接 return，于是上滑切不走、也退不掉，整轮卡死。先关规则层。
+            if "规则说明" in blob:
+                close_rules(shot_items())
+                continue
             log("  顶部胶囊在 → 已在播放页，停止继续返回")
             return True
 
@@ -1757,6 +2176,8 @@ def close_ad(max_layers=8):
                         if any(w in low for w in ("close", "dismiss", "×", "关闭"))), None)
         bck_ctr = next((n["center"] for n, low in names
                         if any(w in low for w in ("back", "返回"))), None)
+        # App Store / 截图画廊这类系统页，右上原生 Button「完成」即退出
+        done_ctr = next((n["center"] for n, low in names if "完成" in low), None)
         # iOS 导航栏最左那个按钮就是返回箭头（实测坐标 (31,70)，名字常常为空）；
         # 只接受 x<=60 的，右边那些 380 附近的都是页面自己的图标，点了没用还会点乱
         if bck_ctr is None:
@@ -1777,6 +2198,8 @@ def close_ad(max_layers=8):
         bar_ctr = (max(24, int(bar.box[0][0] + 22)), int(bar.center[1])) if bar else None
 
         acts = []
+        if done_ctr:
+            acts.append(("done", done_ctr, "系统画廊「完成」退出"))
         if cls_ctr:
             acts.append(("close", cls_ctr, "source 关闭按钮退出"))
         if bck_ctr:
@@ -1785,7 +2208,8 @@ def close_ad(max_layers=8):
             acts.append(("bar", bar_ctr, "容器返回退出（导航条左箭头）"))
         # 边缘手势只留一次：iOS 的返回手势只认"从最左边缘起手"，y 起点不影响结果，
         # 同一个页面连做两次只是白等两个手势往返（实测空耗 2s/层）
-        acts += [("corner", C_BACK, "固定坐标左上箭头"),
+        acts += [("h5x", C_H5_CLOSE, "固定坐标 H5 容器 × 关闭整页"),
+                 ("corner", C_BACK, "固定坐标左上箭头"),
                  ("g448", None, "边缘右滑返回"),
                  ("capsule", C_CAPSULE_X, "固定坐标胶囊 ×")]
         pending = [(k, c, t) for k, c, t in acts if k not in tried]
@@ -1838,6 +2262,37 @@ _AGG_SHAPE = ["学校", "店", "馆", "中心", "教育", "医院", "门诊", "�
               "机构", "咨询"]
 
 
+# 卡片上的直播标志：出现任一就说明点进去是直播间，不是真好落地页
+_LIVE_CARD_WORDS = ("直播中", "正在直播", "进直播间", "进入直播间", "人正在看",
+                    "万观看", "直播", "LIVE")
+
+
+def live_card_hit(items, anchor, up=170, down=60):
+    """按钮所在的那张卡是不是直播卡。
+
+    只取按钮上方 up 像素、下方 down 像素内的文字（卡片标题 / 标签都在按钮上方），
+    避免把隔壁卡片的「直播中」带到这张卡上。
+    """
+    y = anchor.center[1]
+    for it in items:
+        txt = (it.text or "").strip()
+        if not txt:
+            continue
+        if not (y - up <= it.center[1] <= y + down):
+            continue
+        if any(w in txt for w in _LIVE_CARD_WORDS):
+            return True
+    return False
+
+
+def only_live_cards(items):
+    """这一屏的详情入口全都挂在直播卡上：一条都别点，直接切下一条。"""
+    ends = [it for it in items
+            if any(k in (it.text or "") for k in _DETAIL_ENDS)
+            and 40 <= it.center[0] <= 390 and 200 <= it.center[1] <= 1150]
+    return bool(ends) and all(live_card_hit(items, it) for it in ends)
+
+
 def tap_in_aggregate(items):
     """聚合列表页随机点一个商户 / 商品卡片，进去看看再交给返回流程。
 
@@ -1851,6 +2306,9 @@ def tap_in_aggregate(items):
     ends = [it for it in items
             if any(k in (it.text or "") for k in _DETAIL_ENDS)
             and 40 <= it.center[0] <= 390 and 200 <= it.center[1] <= 1150]
+    # 直播卡片的详情按钮点进去就是直播间：直播间会弹「主播新人券」模态层，
+    # 遮罩吞掉所有点击，App 内退不出来。这里先剔掉，能换一张就换。
+    ends = [it for it in ends if not live_card_hit(items, it)]
     if ends:
         btn = min(ends, key=lambda i: i.center[1])
         log(f"  列表页点「{btn.text[:12]}」{btn.center}")
@@ -1947,6 +2405,9 @@ def _close_by_name(nodes):
     cands = []
     for n in nodes:
         blob = (n["name"] or "") + (n["value"] or "")
+        # 「离开 / 退出」不是关闭键：点了会直接离开任务中心，整轮白跑
+        if any(k in blob for k in ("离开", "退出直播", "退出")):
+            continue
         if any(k in blob for k in CLOSE_WORDS):
             cands.append(n)
     if not cands:
@@ -2008,104 +2469,206 @@ def tap_close(max_tries=3):
     return False
 
 
-# 任务中心 / 播放链路运营弹窗与奖励到账弹窗的 OCR 特征词
-# 只放真正弹窗的标题：任务列表正文里也有「看视频任务奖励 / 金币奖励已入账」这类字样，
-# 放进来会在普通任务中心就误判成弹窗，然后去点右上角空白处。
-POPUP_WORDS = ["瓜分百亿金币", "百亿金币奖池", "第三日瓜分大额金币", "翻倍任务开启"]
+# ==================== 任务中心：判定与处置（唯一入口） ====================
+#
+# 页面和任务中心的关系只有三种，全项目一律用 center_state() 取，不再各写条件：
+#
+#   center_clean  在任务中心，任务列表可读（能锚到广告任务那一行的按钮）
+#   center_popup  在任务中心，列表被运营弹窗的遮罩压暗，字读不出来
+#   none          不在任务中心
+#
+# 「在不在任务中心」两条证据，任一成立即可：
+#   标题轨  OCR 在 y<160 读到「任务中心」（标题栏，别的页面不会有）；
+#           或 source 节点里出现「任务中心」（OCR 漏读时兜底）
+#   列表轨  locate_welfare() 能锚到广告任务按钮
+#
+# 「列表可不可读」只看一件事：locate_welfare() 有没有结果。快手会把遮罩下的
+# 整张列表压暗，OCR 只剩「日常 / 最高 / AD」几个大字，「领福利」整行读空，
+# 这时就是 center_popup —— 这时点任务行、点 × 全都不可靠。
+
+# 运营弹窗标题词：只放弹窗独有、任务列表正文里不会出现的文案。
+# 列表里常驻的「投币瓜分百亿金币」不能放进来，否则普通任务中心就被判成弹窗。
+POPUP_WORDS = ["翻倍任务开启", "看内容领取金币", "百亿金币奖池"]
+
+# 弹窗主按钮：点它直接接上广告链，比点 × 更贴合任务目标。
+# 不放「看广告」单独两字：任务行标题「看广告得金币最高4500000」会被误命中。
+_POPUP_CTA = ("去看内容", "去看广告", "去看看", "立即查看",
+              "领取奖励", "开始翻倍", "去翻倍", "立即观看")
+
+# 广告任务行右侧按钮的几种叫法
+_WELFARE_BTNS = ("领福利", "去观看", "去完成", "去看看", "立即领取", "去领取")
+
+
+def locate_welfare(items):
+    """锚定「看广告得金币」任务行，取同行右侧按钮；找不到返回 None。
+
+    标题优先完整词「看广告得金币」；兜底「看广告」但须落在日常任务列表区（y>230）。
+    新版任务中心把这行标题画成图标+小字，OCR 只稳定读出左侧「AD」角标，这时用
+    角标 y 当行锚点（角标略高于按钮中线，+18 补偿）。按钮必须与锚点同一水平带
+    （y 差 <= ROW_TOL）且在行右侧，避免误点顶部卡片 / 宝箱。
+    """
+    title = hit(items, ["看广告得金币"])
+    if title is None:
+        title = next((it for it in items
+                      if "看广告" in (it.text or "") and it.center[1] > 230), None)
+    ty = title.center[1] if title is not None else None
+    if ty is None:
+        ad = next((it for it in items
+                   if (it.text or "").strip().upper() == "AD"
+                   and it.center[0] < 90 and it.center[1] > 360), None)
+        if ad is None:
+            return None
+        ty = ad.center[1] + 18
+    left = title.center[0] if title is not None else 120
+    btn = next((it for it in items
+                if any(k in (it.text or "") for k in _WELFARE_BTNS)
+                and abs(it.center[1] - ty) <= ROW_TOL
+                and it.center[0] > left), None)
+    if btn is None:
+        return None
+    return (int(btn.center[0]), int(btn.center[1]))
+
+
+def _center_title(items, nodes=None):
+    """标题轨证据：OCR 顶部 y<160 的「任务中心」，或 source 节点里出现它。"""
+    it = hit(items, ["任务中心"])
+    if it is not None and it.center[1] < 160:
+        return True
+    blob = " ".join(str(n.get("name") or "") for n in (nodes or []))
+    return "任务中心" in blob
+
+
+def center_state(items, nodes=None):
+    """返回 "center_clean" / "center_popup" / "none"，见本段开头的说明。"""
+    if not _center_title(items, nodes):
+        return "none"
+    if locate_welfare(items) is not None:
+        return "center_clean"
+    return "center_popup"
+
+
+def _is_center(items, nodes=None):
+    """只要在任务中心就算（clean / popup 都算），判页面归属时用。"""
+    return center_state(items, nodes) != "none"
+
+
+def popup_cta(items):
+    """弹窗自带进广告主按钮时返回其中心坐标，否则 None。
+
+    三个条件必须同时成立，少一条就会把任务中心常驻行当成弹窗：
+      1. 列表已被压暗到锚不到领福利（locate_welfare 为 None）；
+      2. 读到弹窗标题词；
+      3. 主按钮落在标题下方 320 点以内。
+    """
+    if locate_welfare(items) is not None:
+        return None
+    t_pop = hit(items, POPUP_WORDS)
+    if t_pop is None:
+        return None
+    for w in _POPUP_CTA:
+        it = hit(items, [w])
+        if it is not None and it.center[1] > 300 \
+                and abs(it.center[1] - t_pop.center[1]) < 320:
+            return (int(it.center[0]), int(it.center[1]))
+    return None
 
 
 def close_popup(items=None):
-    """关闭运营 / 奖励弹窗：只认 source 里带「关闭」语义的节点。
+    """关掉遮住任务列表的弹窗，返回 True 表示关掉了一个。
 
-    弹窗遮罩会盖住任务列表 / 广告页，不关会锚错领福利按钮。这里的判据只有一条：
-    source 里存在 name/value 含「关闭弹窗 / close / dismiss」的节点就点它。
-    不再用 OCR 文案词表判断（任务中心正文本身就有「瓜分百亿金币」这类字），
-    也不再用右上角几何猜坐标（会猜到「金币商城」图标上）。
-    :return: True 关掉了一个弹窗；False 当前没有可关的弹窗。
+    只在 center_popup 状态下才有意义：列表可读时直接返回 False，
+    避免把任务行里的「关闭 / 取消」当成弹窗关闭键。
     """
     items = items if items is not None else shot_items()
+    if locate_welfare(items) is not None:
+        return False
     pos = _close_by_name(_xml_nodes())
     if pos is not None:
         quick.tap2(*pos)
         time.sleep(POST_OPEN)
         log(f"  已关闭弹窗（source 关闭节点 {pos}）")
         return True
-    # 快手自家运营弹窗（「瓜分百亿金币」这类）的 × 是个没有名字的 Image，source 里认不出、
-    # OCR 也读不出 × 字符，于是弹窗一直盖着任务列表，领福利永远锚不到。
-    # 只有页面确实是这类弹窗时才按弹窗右上角点一次，点完验证标题词真的消失。
+    # 快手自家弹窗的 × 是无名 Image：source 认不出、OCR 读不出，只能按右上角点一次，
+    # 点完用「标题词是否消失」验证；失败就留给下一轮，不在这里反复点。
     if hit(items, POPUP_WORDS) is None:
         return False
     quick.tap2(*C_POPUP_CLOSE)
     time.sleep(POST_OPEN)
-    after = shot_items()
-    if hit(after, POPUP_WORDS) is not None:
-        log(f"  运营弹窗点 {C_POPUP_CLOSE} 没关掉，留给下轮")
+    if hit(shot_items(), POPUP_WORDS) is not None:
+        log(f"  弹窗点 {C_POPUP_CLOSE} 没关掉，留给下轮")
         return False
-    log(f"  已关闭运营弹窗（弹窗右上角 {C_POPUP_CLOSE}）")
+    log(f"  已关闭运营弹窗（右上角 {C_POPUP_CLOSE}）")
     return True
 
 
-def locate_welfare(items):
-    """锚定「看广告得金币」任务行，取同行右侧「领福利」按钮；找不到返回 None。
-
-    标题优先完整词「看广告得金币」；兜底「看广告」但须落在日常任务列表区（y>230），
-    排除顶部红包 / 现金卡片。按钮必须与标题同一水平带（y 差 <= ROW_TOL）且在标题右侧，
-    避免误点去观看 / 去搜索 / 去领取 / 宝箱。
-    """
-    title = hit(items, ["看广告得金币"])
-    if title is None:
-        title = next((it for it in items
-                      if "看广告" in (it.text or "") and it.center[1] > 230), None)
-    if title is None:
+def _any_welfare_btn(items):
+    """列表区（y>360）任意一个广告任务按钮，作 locate_welfare 的兜底。"""
+    it = next((x for x in items
+               if any(k in (x.text or "") for k in _WELFARE_BTNS)
+               and x.center[1] > 360), None)
+    if it is None:
         return None
-    ty = title.center[1]
-    btn = next((it for it in items
-                if "领福利" in (it.text or "")
-                and abs(it.center[1] - ty) <= ROW_TOL
-                and it.center[0] > title.center[0]), None)
-    if btn is None:
-        return None
-    return (int(btn.center[0]), int(btn.center[1]))
+    return (int(it.center[0]), int(it.center[1]))
 
 
-def handle_center():
-    """任务中心处置：先关弹窗，再锚定「看广告得金币」行点同行「领福利」回广告链。
-
-    锚点是任务标题而非列表顺序；标题行找不到时兜底固定坐标。去观看 / 去瓜分 /
-    悬浮宝箱等其他按钮一律不碰。
-    """
-    items = shot_items()
-    for _ in range(3):  # 运营 / 奖励弹窗可能连续弹多个，逐个关掉再定位领福利
-        if not close_popup(items):
-            break
-        items = shot_items()
-    pos = locate_welfare(items)
-    if pos is None:
-        # 标题锚不到时，退回找列表内任意「领福利」按钮（同为广告任务）
-        any_btn = next((it for it in items if "领福利" in (it.text or "")), None)
-        pos = (int(any_btn.center[0]), int(any_btn.center[1])) if any_btn else None
+def _tap_welfare_row(items):
+    """在可读的任务列表里点广告任务按钮；找不到就滑一次再找，绝不盲点坐标。"""
+    pos = locate_welfare(items) or _any_welfare_btn(items)
     if pos is not None:
         quick.tap2(*pos)
-        log(f"  任务中心：已点领福利 {pos}")
-    else:
-        # 找不到按钮时绝不能按固定坐标盲点：任务中心一改版，(362,483) 正好落在底部
-        # 发布按钮上，一点就进拍摄页（实测第 1 轮就是这样整轮废掉的）。
-        quick.swipe(207, 700, 207, 320, 0.3)
+        log(f"  任务中心：已点广告任务按钮 {pos}")
         time.sleep(POST_OPEN)
-        items2 = shot_items()
-        btn2 = next((it for it in items2 if "领福利" in (it.text or "")), None)
-        if btn2 is not None:
-            quick.tap2(int(btn2.center[0]), int(btn2.center[1]))
-            log(f"  任务中心：滑动后找到领福利 ({int(btn2.center[0])},{int(btn2.center[1])})")
-        else:
-            log("  任务中心：找不到「领福利」，不乱点")
+        return True
+    # 绝不按固定坐标盲点：任务中心改版后 (362,483) 正好落在底部发布按钮上，
+    # 一点就进拍摄页（实测整轮废掉）。
+    quick.swipe(207, 700, 207, 320, 0.3)
     time.sleep(POST_OPEN)
+    pos = _any_welfare_btn(shot_items())
+    if pos is not None:
+        quick.tap2(*pos)
+        log(f"  任务中心：滑动后找到广告任务按钮 {pos}")
+        time.sleep(POST_OPEN)
+        return True
+    log("  任务中心：列表里找不到广告任务按钮，不乱点")
+    return False
+
+
+def handle_center(max_popup=3):
+    """任务中心处置，按 center_state() 三种状态走固定路径。
+
+    center_clean → 锚「看广告得金币」那一行右侧按钮
+    center_popup → 先点弹窗主按钮直接进广告；点不到就关弹窗，关掉后按 clean 走
+    none         → 什么都不做，交给调用方归位
+    """
+    state = center_state(shot_items(), _xml_nodes())
+    if state == "none":
+        log("  当前不在任务中心，不做处置")
+        return False
+    if state == "center_popup":
+        for _ in range(max_popup):
+            items = shot_items()
+            cta = popup_cta(items)
+            if cta is not None:
+                quick.tap2(*cta)
+                log(f"  任务中心：弹窗主按钮 {cta} 直接进广告")
+                time.sleep(POST_OPEN)
+                return True
+            if not close_popup(items):
+                break
+        items = shot_items()
+        if center_state(items, _xml_nodes()) == "center_popup":
+            log("  任务中心：弹窗关不掉，本轮放弃（遮罩下点哪里都不可靠）")
+            return False
+    else:
+        items = shot_items()
+    return _tap_welfare_row(items)
 
 
 def prepare():
     """冷启动 → 归位到「任务中心」（本任务起始页）；已在位直接返回，可重复调用。"""
     log(f"准备起始页：任务中心（{TASK_BUNDLE}）")
     quick.ensure_session()
+    ensure_unlocked()
     quick.open_app(TASK_BUNDLE, clean=CLEAN_START)
     time.sleep(1.8)                  # 冷启动起稳
     quick.ensure_session()           # App 被杀后旧会话失效，必须重建
@@ -2113,7 +2676,10 @@ def prepare():
     for i in range(3):
         items = shot_items()
         text = " ".join(it.text or "" for it in items)
-        if "任务中心" in text and "看广告得金币" in text:
+        # 「看广告得金币」这行标题在新版 UI 被画成图标+小字，OCR 常整行读空，
+        # 只用它判位会把已经在任务中心的页面当成没进来、反复点红包球重进。
+        # 标题栏「任务中心 + 金币商城」是结构固定的硬坐标，用它更稳。
+        if _is_center(items, _xml_nodes() or []):
             log("已在任务中心")
             return True
         log(f"不在任务中心（第 {i + 1} 次），点红包球入口")
@@ -2216,6 +2782,25 @@ def _exit_live():
             log(f"  弹窗没关掉，换备位 {C_LIVE_PROMO_X_ALT}")
             quick.tap2(*C_LIVE_PROMO_X_ALT)
             time.sleep(POST_OPEN + 0.6)
+        if _live_promo_alive():
+            # 「主播新人券」是模态层：弹窗外的一切（包括下方那个 ×，它属于
+            # 「快***进入直播间」提示浮层）都会被透明遮罩吞掉，实测连点三下、
+            # 空等 30 秒都关不掉；弹窗里只有一个「领」，点了会自动关注主播。
+            # 干净的办法是让 App 进一次后台再回来：不杀进程、不关注，直播页和
+            # 弹窗都不在了（实测回到内容流）。
+            # 先按一次 home 再切回来：弹窗会被清掉（页面还在直播），
+            # 下面继续点右上角 × 退直播。
+            log("  新人券模态弹窗关不掉，回桌面再切回 App 清弹窗")
+            quick.press_home()
+            time.sleep(0.9)
+            quick.app_activate(TASK_BUNDLE)
+            time.sleep(1.8)
+            if _live_promo_alive():
+                log("  弹窗又弹回来了（券会重新下发），App 内无解，重开 App 归位")
+                quick.open_app(TASK_BUNDLE, clean=True)
+                time.sleep(2.0)
+                _goto_center()
+                return False
 
     for pt in (C_LIVE_EXIT_X, ) + LIVE_EXIT_X_ALTS:
         log(f"  直播页：点右上角 × {pt}")
@@ -2236,6 +2821,23 @@ def _exit_live():
             log(f"  已离开直播间 -> {kind}")
             return True
     log("  右上角 × 点了三次都没反应，仍在直播间")
+    # 直播间会反复弹「主播新人券」模态弹窗，弹窗外的一切点击（含下面那个 ×）
+    # 都被透明遮罩吞掉；实测空等 30 秒不消失、边缘右滑也退不出去。
+    # 这里重开一次 App 归位——和 prepare 的冷启动是同一条路径，不是新增伤害。
+    log("  直播页无解，重开 App 归位到任务中心")
+    quick.open_app(TASK_BUNDLE, clean=True)
+    time.sleep(2.0)
+    _goto_center()
+    return False
+
+
+def _goto_center(tries=2):
+    """从内容流回任务中心：只点左上红包球入口，不重开 App。"""
+    for _ in range(tries):
+        quick.tap2(*C_RED_BALL)
+        time.sleep(1.6)
+        if _on_center(shot_items()):
+            return True
     return False
 
 
@@ -2243,6 +2845,7 @@ def run_once(round_no):
     log(f"--- 第 {round_no} 轮开始 ---")
     # 上一轮可能停在第三方 App / 落地层里，先把快手切回前台再判断：
     # 否则第一帧抓的是别人家的页面，后面必然判 unknown
+    ensure_unlocked()
     _back_to_ks()
     ensure_chain()
     # 广告刚打开即进咨询 / 落地页填表，不等播放倒计时；落地页操作与播放并行
@@ -2276,6 +2879,10 @@ def run_once(round_no):
             log(f"  unknown 帧文字：{blob}")
         log(f"  落地页类型：{kind}（第 {depth + 1} 层）")
 
+        if kind == "rules":
+            # 规则说明层：关掉后重新判这一层，别继续往下走（下面的上滑会被它挡住）
+            close_rules(items)
+            continue
         if kind == "live":
             # 直播页夹在广告链里很常见：没有倒计时、没有返回箭头，必须主动退，
             # 否则就是空等 20 秒 + 卡死。退了落到任务中心就顺手接下一条。
@@ -2284,8 +2891,38 @@ def run_once(round_no):
                 if _on_center(after):
                     log("  退出后落在任务中心，接着点领福利")
                     handle_center()
+                elif not _on_player(after):
+                    # 回桌面再切回 App 通常落在内容流：不是播放页也不是任务中心，
+                    # 直接点入口归位到任务中心接广告链，别让 wait_countdown 白等
+                    if _goto_center():
+                        log("  已从内容流回到任务中心，点领福利接广告链")
+                        handle_center()
+                    else:
+                        log("  回任务中心没成功，本轮跳过")
+                        fallback_reset = True
             else:
                 fallback_reset = True
+            break
+        if kind == "ksweb":
+            # 快手活动页：点左上返回箭头退出；退到任务中心就顺手接广告链。
+            log("  快手活动页（打卡/白拿），点左上返回")
+            quick.tap2(*C_KS_BACK)
+            time.sleep(1.1)
+            after = shot_items()
+            if _on_center(after):
+                log("  已回任务中心，点领福利接广告链")
+                handle_center()
+            else:
+                quick.tap2(*C_KS_BACK)
+                time.sleep(1.0)
+                after = shot_items()
+                if _on_center(after):
+                    handle_center()
+                else:
+                    log("  活动页退不出去，重开 App 归位")
+                    quick.open_app(TASK_BUNDLE, clean=True)
+                    time.sleep(2.0)
+                    _goto_center()
             break
         if kind in ("pay", "goods"):
             # 商品购买 / 商品详情 / 直播页：一律不点击任何内容（不点商品、不下单、不互动），
@@ -2301,6 +2938,16 @@ def run_once(round_no):
             # 兜底：切条没生效、还停在收银台，才走安全退出（依然不碰支付按钮）
             if _is_pay(shot_items()) and not close_pay():
                 fallback_reset = True
+            break
+        if kind == "appstore":
+            # 点「详情」跳进 App Store 了：这一层只做一件事——点「完成」收掉。
+            # 退掉后页面会变（回落地页 / 播放页），continue 让循环重新判一层。
+            if close_appstore(items, nodes):
+                # 点完「完成」这条广告就算看完了：直接去等倒计时切下一条。
+                # 以前这里 continue 重新判层，退回的是广告落地页，于是又走一遍
+                # 浏览 / 点入口 / 退层那一整套 —— 都是多余动作。
+                break
+            fallback_reset = True
             break
         if kind == "login":
             log("  登录/验证墙：不填资料，直接退出")
@@ -2349,6 +2996,11 @@ def run_once(round_no):
             # back_to_player 逐层退，退到任务中心也会点「领福利」重新回链。
             if depth == 0:
                 after = shot_items()
+                if only_live_cards(after):
+                    log("  卡片全是直播入口，不点详情，等倒计时切下一条")
+                    wait_countdown()
+                    next_ad()
+                    break
                 if not tap_in_aggregate(after):
                     # 第一轮没点中卡片，才滑一轮（上滑+下滑共两次）兜底，再点一次
                     browse_in_place(1, quiet=True)
@@ -2358,6 +3010,14 @@ def run_once(round_no):
                 after = shot_items()
                 kind_after = classify(after, _xml_nodes())
                 log(f"  点开后判为 {kind_after}")
+                if kind_after == "appstore":
+                    # 点「查看详情」直接跳进 App Store：就地收掉，别再交给 back_to_player
+                    # （那条路会在返回手段和画廊判定之间来回打转）
+                    if close_appstore(after):
+                        # 同上：点完「完成」直接进倒计时，别回来再操作落地页
+                        break
+                    fallback_reset = True
+                    break
                 if kind_after in ("lead", "chat"):
                     # 点开的正是留资表单 / 在线咨询，按对应流程走完再退
                     handle_opened(kind_after)
@@ -2396,9 +3056,16 @@ def run_once(round_no):
     if fallback_reset:
         log("  本轮 App 内未退回广告链，跳过本条领取，下一轮继续返回")
     else:
-        # 落地页操作完成后回到播放页，补齐倒计时再切下一条
-        wait_countdown()
-        next_ad()
+        # 落地页操作完成后回到播放页，补齐倒计时再切下一条。
+        # 倒计时没走完就切条 = 这条白看，所以等不到就退回广告链再等一次，
+        # 回不去就本轮收工，绝不带着没走完的倒计时切下一条。
+        if not wait_countdown():
+            if close_ad() and wait_countdown():
+                next_ad()
+            else:
+                fallback_reset = True
+        else:
+            next_ad()
     log(f"--- 第 {round_no} 轮结束 ---")
 
 

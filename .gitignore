@@ -34,3 +34,6 @@ data/now_source.xml
 data/_*.txt
 data/_*.log
 data/task_params.json
+
+# 锁屏密码：本地隐私，绝不上传
+data/unlock.json

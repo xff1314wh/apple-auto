@@ -3,7 +3,7 @@
     {
       "name": "快手广告咨询",
       "group": "录制任务",
-      "script": "tasks/录制任务/未命名任务.py",
+      "script": "tasks/录制任务/广告咨询.py",
       "fields": [
         {
           "key": "app",
@@ -98,6 +98,88 @@
         }
       ],
       "hint": "定向垂直养号：一行填搜索词(留空用默认词表)，全量洗牌逐个跑；每个词搜完从联想列表随机点一条，进视频后上滑看指定条数，按概率点赞、评论；关注/留资默认关。",
+      "source": "program"
+    },
+    {
+      "name": "切换账号",
+      "group": "录制任务",
+      "script": "tasks/录制任务/切换账号.py",
+      "fields": [
+        {
+          "key": "app",
+          "label": "平台",
+          "default": "nebula",
+          "kind": "choice",
+          "values": [
+            "nebula",
+            "kuaishou"
+          ],
+          "value_labels": {
+            "nebula": "快手极速版",
+            "kuaishou": "快手"
+          },
+          "width": 12
+        }
+      ],
+      "hint": "账号预先登录好，本任务只回放固定流程：底部「我」→ 入口 → 设置项 → 选账号 → 确认；可并入组合按分钟循环，单独跑则一遍即退。",
+      "source": "record"
+    },
+    {
+      "name": "首页浏览",
+      "group": "录制任务",
+      "script": "tasks/录制任务/首页浏览.py",
+      "fields": [
+        {
+          "key": "app",
+          "label": "平台",
+          "default": "nebula",
+          "kind": "choice",
+          "values": [
+            "nebula",
+            "kuaishou"
+          ],
+          "value_labels": {
+            "nebula": "快手极速版",
+            "kuaishou": "快手"
+          },
+          "width": 12
+        },
+        {
+          "key": "videos",
+          "label": "看多少条后停 (0=一直刷)",
+          "default": "30",
+          "width": 8
+        },
+        {
+          "key": "minutes",
+          "label": "改按分钟跑 (空/0=按条数)",
+          "default": "",
+          "width": 8,
+          "optional": true
+        },
+        {
+          "key": "like_prob",
+          "label": "点赞概率 (0~1)",
+          "default": "0.25",
+          "width": 6
+        },
+        {
+          "key": "fresh",
+          "label": "启动时清后台重开",
+          "kind": "choice",
+          "values": [
+            "off",
+            "on"
+          ],
+          "value_labels": {
+            "off": "只切前台（快）",
+            "on": "重开（干净，慢几秒）"
+          },
+          "default": "off",
+          "width": 16
+        }
+      ],
+      "hint": "首页信息流自动下滑浏览：一条条上滑，停留时长沿用养号方案（普通视频 30 秒、广告读到时长就看完），按概率点赞；直播只看一眼就滑走。",
       "source": "program"
     }
   ]

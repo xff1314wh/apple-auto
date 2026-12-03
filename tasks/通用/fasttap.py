@@ -24,9 +24,32 @@ import time
 from datetime import datetime, timedelta
 
 HOST = "127.0.0.1"
-PORT = 8100
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PORT = 8100
 SID_FILE = os.path.join(ROOT, "data", "wda_sid.txt")
+
+# 跟随 quick 的身份（GUI / 多开会注入 WDA_BASE、WDA_UDID 等环境变量）：
+# 单机时与原来的 8100 + data/wda_sid.txt 完全一致，多开时各连各的端口与 sid
+sys.path.insert(0, os.path.join(ROOT, "core"))
+try:
+    import quick as _q
+    PORT = int(_q.BASE.rstrip("/").rsplit(":", 1)[-1] or 8100)
+    SID_FILE = _q.SID_FILE
+except Exception:
+    pass
+
+try:
+    import screen as _screen
+except Exception:
+    _screen = None
+
+
+def _scaled(x, y):
+    """基准 414x896 -> 当前设备逻辑坐标：换机型时点同一语义位置才不会偏。"""
+    if _screen is None:
+        return int(x), int(y)
+    sx, sy = _screen.scaled((x, y))
+    return int(sx), int(sy)
 
 # 点击 = 一组完整 down/up 周期：move→down→pause→up。
 # 一次请求里可以重复多组，每组就是一次独立触摸（实测 10 下一个请求稳定生效）。
@@ -56,6 +79,7 @@ class Tapper:
         self.conn = http.client.HTTPConnection(HOST, PORT, timeout=5)
 
     def tap(self, x, y):
+        x, y = _scaled(x, y)
         acts = json.loads(json.dumps(TAP_TEMPLATE))
         acts["actions"][0]["actions"][0]["x"] = int(x)
         acts["actions"][0]["actions"][0]["y"] = int(y)
@@ -86,6 +110,7 @@ class Tapper:
         return self.tap(x, y)
 
     def long(self, x, y, hold_ms):
+        x, y = _scaled(x, y)
         return self._send([{"type": "pointer", "id": "finger1",
                             "parameters": {"pointerType": "touch"},
                             "actions": [{"type": "pointerMove", "duration": 0, "x": int(x), "y": int(y)},
@@ -94,6 +119,8 @@ class Tapper:
                                         {"type": "pointerUp", "button": 0}]}])
 
     def swipe(self, x1, y1, x2, y2, dur_ms):
+        x1, y1 = _scaled(x1, y1)
+        x2, y2 = _scaled(x2, y2)
         return self._send([{"type": "pointer", "id": "finger1",
                             "parameters": {"pointerType": "touch"},
                             "actions": [{"type": "pointerMove", "duration": 0, "x": int(x1), "y": int(y1)},

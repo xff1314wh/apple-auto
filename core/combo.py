@@ -10,8 +10,10 @@
     {"task": "定向养号", "minutes": 30, "app": "nebula",
      "params": {"videos": "3", "like_prob": "0.6"}}
 
-时长语义：minutes 必填且 > 0。带 --minutes 的任务内部按时间跑、不看轮次；
-到点后跑完当前这一条再退出，所以实际耗时会比设定值多几十秒。
+时长语义：
+- minutes 填正数：按分钟循环，透传 --minutes，任务内部按时间跑；
+- minutes 留空：一次性步骤，不传 --minutes，任务跑完一遍自己退出（如切换账号）。
+组合步数不限，串行执行；步与步之间清后台，下一棒自己拉起 App。
 
 用法（命令行验收）：
     python core/combo.py --list
@@ -81,6 +83,14 @@ def remove(root, name):
 
 
 # ============ 校验与命令拼装 ============
+def _step_minutes(step):
+    """取一步的时长（分钟）；留空返回 0 表示一次性步骤（跑完即退，不按分钟循环）。"""
+    raw = step.get("minutes")
+    if raw in (None, ""):
+        return 0.0
+    return float(raw)
+
+
 def validate(root, combo):
     """返回错误描述；没问题返回 None。"""
     steps = combo.get("steps") or []
@@ -95,11 +105,11 @@ def validate(root, combo):
         if s.get("app") and s["app"] not in APPS:
             return f"第 {i} 步 app 只能是 {list(APPS)}"
         try:
-            mins = float(s.get("minutes") or 0)
+            mins = _step_minutes(s)
         except Exception:
             return f"第 {i} 步分钟数不是数字"
-        if mins <= 0:
-            return f"第 {i} 步分钟数必须大于 0（填 0 会永远进不到下一步）"
+        if mins < 0:
+            return f"第 {i} 步分钟数不能为负；留空＝跑一遍即退，填正数＝按分钟循环"
     return None
 
 
@@ -111,11 +121,18 @@ def resolve_script(root, task_name):
 
 
 def build_cmd(py, root, step):
-    """把一步配置拼成任务脚本的命令行。"""
+    """把一步配置拼成任务脚本的命令行。
+
+    minutes 留空＝一次性步骤，不传 --minutes，脚本跑完一遍自己退出；
+    填正数＝按分钟循环，透传 --minutes。
+    """
     script = resolve_script(root, step["task"])
     if not script:
         raise RuntimeError(f"找不到任务「{step['task']}」的脚本")
-    cmd = [py, script, "--minutes", str(float(step["minutes"]))]
+    cmd = [py, script]
+    mins = _step_minutes(step)
+    if mins > 0:
+        cmd += ["--minutes", str(mins)]
     if step.get("app"):
         cmd += ["--app", step["app"]]
     for k, v in (step.get("params") or {}).items():
@@ -198,11 +215,15 @@ def run_step(py, root, step, log, grace=90):
     th = threading.Thread(target=_pump, args=(proc, log), daemon=True)
     th.start()
 
-    deadline = time.time() + float(step["minutes"]) * 60 + grace
+    mins = _step_minutes(step)
+    # 一次性步骤没有分钟预算，只给 grace 兜底；按分钟循环则 分钟数 + grace。
+    budget = mins * 60 + grace if mins > 0 else grace
+    deadline = time.time() + budget
     killed = False
     while proc.poll() is None:
         if time.time() > deadline:
-            log(f"  超过 {step['minutes']} 分钟 + {grace}s 仍未退出，强制结束")
+            dur = f"{mins} 分钟 + {grace}s" if mins > 0 else f"{grace}s 一次性兜底"
+            log(f"  超过 {dur} 仍未退出，强制结束")
             _kill_tree(proc.pid)
             killed = True
             break
@@ -228,7 +249,9 @@ def run_combo(root, combo, log=None, py=None, settle=0.3, clear_each=True):
     log(f"=== 组合开始：{combo.get('name', '未命名')}（{len(steps)} 步）===")
 
     for i, step in enumerate(steps, 1):
-        log(f"\n>>> 第 {i}/{len(steps)} 步：{step['task']}｜{step['minutes']} 分钟"
+        mins = _step_minutes(step)
+        dur = f"{mins:g} 分钟" if mins > 0 else "跑一遍"
+        log(f"\n>>> 第 {i}/{len(steps)} 步：{step['task']}｜{dur}"
             + (f"｜{step['app']}" if step.get("app") else ""))
         code = run_step(py, root, step, log)
         results.append({"task": step["task"], "minutes": step["minutes"], "code": code})

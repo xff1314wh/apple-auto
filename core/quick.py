@@ -10,6 +10,11 @@ import time
 import urllib.error
 import urllib.request
 
+try:
+    from . import screen
+except ImportError:  # 直接当脚本跑（python quick.py ...）
+    import screen
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 
@@ -132,22 +137,35 @@ def _port_open(host, port):
         s.close()
 
 
-def ensure_mjpeg_forward(timeout=5.0):
-    """确保设备 MJPEG 流端口 9100 已 usbmux 转发到本机。
+_FWD_LOCK = threading.Lock()
 
-    WDA 在设备端 9100 持续推 MJPEG 帧；真机需要像 8100 一样做端口转发，
-    本机才能连到流。端口已在监听则直接返回 True；否则补一条常驻 forward 并等待就绪。
+
+def ensure_mjpeg_forward(port=None, udid=None, timeout=5.0, spawn=True):
+    """确保某台设备的 MJPEG 流端口已 usbmux 转发到本机。
+
+    port/udid 不传就用本进程身份（slot 的环境变量）。GUI 里同时预览多台时必须
+    显式传：GUI 进程的 quick 身份是默认那台，写死 9100/默认 UDID 会让第二台永远黑屏。
+    spawn=False 时只探测、不新建转发进程（避免反复失败时堆一堆 forward）。
     """
-    if _port_open("127.0.0.1", MJPEG_PORT):
+    port = int(port or MJPEG_PORT)
+    udid = (udid or UDID).strip()
+    if _port_open("127.0.0.1", port):
         return True
-    subprocess.Popen(
-        [sys.executable, "-m", "pymobiledevice3", "usbmux", "forward",
-         str(MJPEG_PORT), str(MJPEG_PORT), f"--serial={UDID}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if not spawn:
+        return False
+    # 并发时（GUI 多线程 / 多任务同时启动）串行化：同一端口只能起一条 forward，
+    # 重复两条会同时 LISTEN，连接被随机分到不同链路，表现为间歇性连接重置
+    with _FWD_LOCK:
+        if _port_open("127.0.0.1", port):
+            return True
+        subprocess.Popen(
+            [sys.executable, "-m", "pymobiledevice3", "usbmux", "forward",
+             str(port), str(port), f"--serial={udid}"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     end = time.time() + timeout
     while time.time() < end:
-        if _port_open("127.0.0.1", MJPEG_PORT):
+        if _port_open("127.0.0.1", port):
             return True
         time.sleep(0.3)
     return False
@@ -155,14 +173,15 @@ def ensure_mjpeg_forward(timeout=5.0):
 
 def go_back(y=448):
     """返回上一页：左边缘分步右滑（单跳不行，必须分几步走，实测微信有效）"""
+    gy = int(screen.sy(y))
     acts = [{"type": "pointer", "id": "finger1",
              "parameters": {"pointerType": "touch"},
              "actions": [
-                 {"type": "pointerMove", "duration": 0, "x": 1, "y": int(y)},
+                 {"type": "pointerMove", "duration": 0, "x": 1, "y": gy},
                  {"type": "pointerDown", "button": 0},
-                 {"type": "pointerMove", "duration": 20, "x": 40, "y": int(y)},
-                 {"type": "pointerMove", "duration": 40, "x": 120, "y": int(y)},
-                 {"type": "pointerMove", "duration": 60, "x": 260, "y": int(y)},
+                 {"type": "pointerMove", "duration": 20, "x": int(screen.sx(40)), "y": gy},
+                 {"type": "pointerMove", "duration": 40, "x": int(screen.sx(120)), "y": gy},
+                 {"type": "pointerMove", "duration": 60, "x": int(screen.sx(260)), "y": gy},
                  {"type": "pointerUp", "button": 0}]}]
     return _actions(acts)
 
@@ -173,11 +192,16 @@ def press_home():
 
 
 def tap(x, y):
+    x, y = screen.scaled((x, y))
     return _req("POST", f"/session/{session()}/wda/tap/0", {"x": int(x), "y": int(y)})
 
 
 def keys(text):
-    return _req("POST", f"/session/{session()}/wda/keys", {"value": [text]})
+    r = _req("POST", f"/session/{session()}/wda/keys", {"value": [text]})
+    if _invalid_state(r):
+        _recover_app()
+        r = _req("POST", f"/session/{session()}/wda/keys", {"value": [text]})
+    return r
 
 
 def shot(path):
@@ -208,7 +232,30 @@ def source(path):
     return {"saved": path, "len": len(r.get("value", ""))}
 
 
+# 当前要操作的 App。session 一旦绑定的 App 被切到后台/挂起，WDA 所有交互都会
+# 返回 400 "invalid element state" —— 表现就是"手机点不动了"，其实 session 没死。
+# 记录目标 bundle，出错时重新激活它就能继续用同一个 session。
+TARGET_BUNDLE = os.environ.get("TASK_BUNDLE") or "com.kuaishou.nebula"
+
+
+def _invalid_state(resp):
+    try:
+        return "invalid element state" in json.dumps(resp, ensure_ascii=False)
+    except Exception:
+        return False
+
+
+def _recover_app():
+    """把 App 拉回前台，让绑定的 session 恢复可用。"""
+    try:
+        app_activate(TARGET_BUNDLE)
+    except Exception:
+        pass
+    time.sleep(0.8)
+
+
 def tap2(x, y):
+    x, y = screen.scaled((x, y))
     acts = {"actions": [{"type": "pointer", "id": "finger1",
                          "parameters": {"pointerType": "touch"},
                          "actions": [
@@ -216,10 +263,16 @@ def tap2(x, y):
                              {"type": "pointerDown", "button": 0},
                              {"type": "pause", "duration": 80},
                              {"type": "pointerUp", "button": 0}]}]}
-    return _req("POST", f"/session/{session()}/actions", acts, timeout=ACT_TIMEOUT)
+    r = _req("POST", f"/session/{session()}/actions", acts, timeout=ACT_TIMEOUT)
+    if _invalid_state(r):
+        _recover_app()
+        r = _req("POST", f"/session/{session()}/actions", acts, timeout=ACT_TIMEOUT)
+    return r
 
 
 def swipe(x1, y1, x2, y2, dur=0.3):
+    x1, y1 = screen.scaled((x1, y1))
+    x2, y2 = screen.scaled((x2, y2))
     return _req("POST", f"/session/{session()}/wda/dragfromtoforduration",
                 {"fromX": x1, "fromY": y1, "toX": x2, "toY": y2, "duration": dur},
                 timeout=ACT_TIMEOUT)
@@ -231,6 +284,7 @@ def _actions(acts, timeout=ACT_TIMEOUT):
 
 def long_press(x, y, hold_ms=1200):
     """按住 hold_ms 毫秒再松手。"""
+    x, y = screen.scaled((x, y))
     acts = [{"type": "pointer", "id": "finger1",
              "parameters": {"pointerType": "touch"},
              "actions": [{"type": "pointerMove", "duration": 0, "x": int(x), "y": int(y)},
@@ -242,6 +296,8 @@ def long_press(x, y, hold_ms=1200):
 
 def swipe2(x1, y1, x2, y2, dur_ms=300):
     """从 (x1,y1) 滑到 (x2,y2)，全程 dur_ms 毫秒；带中间轨迹点，便于 WebView 识别为拖拽滚动。"""
+    x1, y1 = screen.scaled((x1, y1))
+    x2, y2 = screen.scaled((x2, y2))
     mx = (x1 + x2) / 2
     my = (y1 + y2) / 2
     acts = [{"type": "pointer", "id": "finger1",
@@ -503,13 +559,62 @@ def wake():
     return _req("POST", f"/session/{session()}/wda/unlock", {}, timeout=8)
 
 
-# 密码盘数字键中心（逻辑坐标 414x896，iPhone 11 标定；换机型需重新标定）
+# 密码盘数字键中心（逻辑坐标 414x896，iOS 18.7.8 在 iPhone 11 上实测）。
+# 旧表按更早的锁屏标定，整体偏下最多 60 点（0 键完全点空），已按实测重标。
+# 换机型/换系统优先走 _pin_layout() 的 OCR 自适应，这张表只做兜底。
 _PIN_KEYS = {
-    "1": (90, 375), "2": (207, 375), "3": (324, 375),
-    "4": (90, 482), "5": (207, 482), "6": (324, 482),
-    "7": (90, 590), "8": (207, 590), "9": (324, 590),
-    "0": (207, 697),
+    "1": (92, 364), "2": (207, 364), "3": (321, 364),
+    "4": (92, 455), "5": (207, 455), "6": (321, 455),
+    "7": (92, 546), "8": (207, 546), "9": (321, 546),
+    "0": (207, 637),
 }
+
+# 数字键与它正下方字母标签的纵向偏移（实测 414x896：28 / 36 / 46），
+# 以及行距 91：0 键落在第三行再往下正好一个行距。
+_PIN_ROW_OFFSET = {"ABC": 28, "DEF": 28, "GHI": 36, "JKL": 36, "MNO": 36,
+                   "PQRS": 46, "TUV": 46, "WXYZ": 46}
+_PIN_ROW_STEP = 91
+
+
+def _pin_layout():
+    """按锁屏密码页的字母标签反推数字键中心，适配不同机型；识别不到返回 None。
+
+    iOS 密码盘的数字是大号白字，OCR 常常整个漏读，但下方 ABC/GHI/PQRS 这些
+    小字非常稳定。用三列字母的 x 当列中心、字母 y 减固定偏移得到数字行 y，
+    0 键再往下加一个行距，就不必为每台机型重标坐标。
+    """
+    try:
+        try:
+            import ocr
+        except ImportError:
+            from . import ocr
+        b = shot_bytes()
+        b = b[0] if isinstance(b, tuple) else b
+        if not b:
+            return None
+        items = ocr.recognize(b)
+    except Exception:
+        return None
+    col = {}
+    for it in items:
+        t = (it.text or "").strip().upper()
+        if t in _PIN_ROW_OFFSET:
+            col[t] = (float(it.center[0]), float(it.center[1]))
+    need = ("ABC", "GHI", "PQRS", "WXYZ")
+    if not all(k in col for k in need):
+        return None
+    x2 = col["ABC"][0]
+    x1 = col["GHI"][0]
+    x3 = col["WXYZ"][0]
+    y1 = col["ABC"][1] - _PIN_ROW_OFFSET["ABC"]
+    y2 = col["GHI"][1] - _PIN_ROW_OFFSET["GHI"]
+    y3 = col["PQRS"][1] - _PIN_ROW_OFFSET["PQRS"]
+    return {
+        "1": (x1, y1), "2": (x2, y1), "3": (x3, y1),
+        "4": (x1, y2), "5": (x2, y2), "6": (x3, y2),
+        "7": (x1, y3), "8": (x2, y3), "9": (x3, y3),
+        "0": (x2, y3 + _PIN_ROW_STEP),
+    }
 
 
 def unlock(pin, interval=0.35, settle=2.0):
@@ -526,13 +631,33 @@ def unlock(pin, interval=0.35, settle=2.0):
     # wake 端点会阻塞等待解锁，丢到线程里跑，主线程继续等密码页出现
     threading.Thread(target=wake, daemon=True).start()
     time.sleep(1.3)
+    # 唤醒本身可能就把设备解开了（无密码 / 刚解过），这时绝不能再发按键，
+    # 否则数字会落进当前前台 App 的输入框里。
+    if is_locked() is False:
+        return {"unlocked": True, "already": True, "locked_after": False}
 
     pin = str(pin)
     for ch in pin:
-        if ch not in _PIN_KEYS:
+        if not ch.isdigit():
             return {"unlocked": False, "already": False, "error": f"非法密码位: {ch}"}
-        tap2(*_PIN_KEYS[ch])
-        time.sleep(interval)
+
+    # 锁屏密码页收不到 /actions 的合成点击：实测点 0 键中心圆点纹丝不动，
+    # 坐标怎么标都没用。WDA 的 keys 通道直接发数字键才生效（实测第一下就实心），
+    # 且不依赖机型坐标。逐位发，留一点节流时间，别被 iOS 丢键。
+    sid = session()
+    sent = 0
+    for ch in pin:
+        r = _req("POST", f"/session/{sid}/wda/keys", {"value": [ch]}, 8)
+        if r.get("error"):
+            break
+        sent += 1
+        time.sleep(0.22)
+    if sent < len(pin):
+        # 老版 WDA 没有 keys 端点时才退回坐标点击（新系统上基本不会走到）
+        keys = _pin_layout() or _PIN_KEYS
+        for ch in pin[sent:]:
+            tap2(*keys[ch])
+            time.sleep(0.3)
 
     time.sleep(settle)
     # 解锁后 WDA 状态同步有延迟，轮询最多再等 6s，变 False 即成功
