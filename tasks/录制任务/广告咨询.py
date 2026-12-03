@@ -1243,6 +1243,59 @@ def _first_option(items, used):
     return None
 
 
+def _ocr_option_rows(items):
+    """从 OCR 结果里按「同一行几个等宽短文本」聚出单选组，不依赖 source。
+
+    和 source 轨的 _geom_option_rows 同一个思路，只是坐标来源换成文字框。
+    表单档位文案列不完（1-3颗 / 5千-1万 / 1年以上），但排布是同一行等距几列。
+    封闭 WebView 抓不到 source 时，这是唯一能一次把每组都点上的路径 ——
+    原来只取「第一个命中选项词的」，点完年龄之后，数量 / 预算 / 时间三组永远轮不到。
+    """
+    cands = []
+    for it in items:
+        t = (it.text or "").strip()
+        if not t or len(t) > 12:
+            continue
+        if any(k in t for k in ("收起", "展开", "请选择", "验证码")):
+            continue
+        if not it.box or len(it.box) < 4:
+            continue
+        xs = [p[0] for p in it.box]
+        ys = [p[1] for p in it.box]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        if not (26 <= w <= 170) or h < 12:
+            continue
+        cands.append({"label": t, "center": (int(it.center[0]), int(it.center[1])),
+                      "w": w, "l": min(xs), "r": max(xs)})
+    if not cands:
+        return []
+    cands.sort(key=lambda c: (c["center"][1], c["center"][0]))
+    rows, cur = [], [cands[0]]
+    for c in cands[1:]:
+        if c["center"][1] - cur[0]["center"][1] > 12:
+            rows.append(cur)
+            cur = [c]
+        else:
+            cur.append(c)
+    rows.append(cur)
+
+    out = []
+    for row in rows:
+        row.sort(key=lambda c: c["l"])
+        if len(row) < 2:
+            continue
+        ws = [c["w"] for c in row]
+        if max(ws) - min(ws) > 40:          # 「标题 + 右侧值」这种宽度差很大
+            continue
+        gaps = [row[i + 1]["l"] - row[i]["r"] for i in range(len(row) - 1)]
+        if any(g < 6 or g > 200 for g in gaps):
+            continue
+        if max(gaps) - min(gaps) > 16:      # 选项是等距排列，标题 + 值不会
+            continue
+        out.append(row)
+    return out
+
+
 # 必填标签（标题）排除词，避免把字段标题当成选项点
 _OPTION_TITLE_WORDS = ["您", "意向", "目前", "请选择", "选择", "城市", "地区", "度数", "年龄"]
 
@@ -1318,7 +1371,7 @@ def _geom_option_rows(nodes):
         card = _card_of(nodes, n) or n
         w, h = (card.get("w") or 0), (card.get("h") or 0)
         # 比例判定：太扁是普通文字行，太宽是输入框 / 整条大按钮
-        if h < 24 or not (1.6 <= w / float(h) <= 4.6):
+        if h < 14 or not (1.05 <= w / float(h) <= 5.5):
             continue
         cands.append({"label": t,
                       "center": (int(card["center"][0]), int(card["center"][1])),
@@ -1856,10 +1909,20 @@ def handle_lead():
                     agreed = True
                     log("  OCR 勾选隐私协议")
 
-            opt = _first_option(items, used_opts)
-            if opt:
-                quick.tap2(*[int(v) for v in opt.center])
-                used_opts.add(tuple(int(v) for v in opt.center))
+            # 按行分组点：一行里每个未点过的组各点第一个。
+            # 只点第一个（旧 _first_option）的话，年龄之后的组永远轮不到。
+            for row in _ocr_option_rows(items):
+                for o in row:
+                    if o["label"] in used_opt_names:
+                        continue
+                    if any(abs(o["center"][0] - x) < 18 and abs(o["center"][1] - y) < 18
+                           for x, y in tapped_pts):
+                        continue
+                    quick.tap2(*o["center"])
+                    used_opt_names.add(o["label"])
+                    tapped_pts.append(o["center"])
+                    log(f"  点选选项 {o['label']}（OCR 组 y={o['center'][1]}）")
+                    break
 
             if not filled_kinds:
                 log("  没填到任何字段，放弃提交，直接返回")
