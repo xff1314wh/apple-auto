@@ -1982,6 +1982,7 @@ def handle_unknown(items, round_no, depth):
     :return: True 已接管回放；False 直接走降级兜底退出。
     """
     global _HANDOFF_DOWN_UNTIL
+    humanize_unknown("未知页")
     if not HANDOFF_ENABLED:
         return False
     if time.time() < _HANDOFF_DOWN_UNTIL:
@@ -3145,6 +3146,36 @@ def do_browse(page, swipes=None):
     return True
 
 
+def humanize_unknown(reason=""):
+    """未知页面：先像人一样看两眼再退，别直挺挺地机械返回。
+
+    只做不会产生业务后果的动作：随机幅度上下滑 + 随机停留，**绝不点击** ——
+    认不出的页面可能正盖着收银台 / 购买按钮，碰一下就是下单。
+    时长控制在 1.5~3.5 秒，别把认不出的页面拖成预算黑洞。
+    """
+    logs = []
+    r = random.random()
+    if r < 0.62:
+        dy = random.randint(110, 190)
+        quick.swipe2(207, 660, 207, 660 - dy, random.randint(220, 320))
+        logs.append(f"上滑{dy}pt")
+    elif r < 0.86:
+        dy = random.randint(100, 170)
+        quick.swipe2(207, 420, 207, 420 + dy, random.randint(240, 340))
+        logs.append(f"下滑{dy}pt")
+    else:
+        logs.append("只看不动")
+    time.sleep(random.uniform(0.7, 1.5))
+
+    if random.random() < 0.35:
+        # 人看不到东西会再扒拉一下
+        quick.swipe2(207, 640, 207, random.randint(500, 560), random.randint(220, 300))
+        time.sleep(random.uniform(0.4, 0.9))
+        logs.append("再扒一下")
+
+    log(f"  拟人浏览：{'，'.join(logs)}（{reason or '未知页'}）")
+
+
 def do_wait(page):
     """等倒计时到「已成功领取」。"""
     return wait_countdown()
@@ -3389,8 +3420,8 @@ def run_ad(round_no):
             log("  连续两页都认不出，本轮收工")
             return_to_chain(ad)
             return
-        log("  没有可做的动作，浏览后退回广告链")
-        do_browse(page)
+        log("  没有可做的动作，拟人浏览后退回广告链")
+        humanize_unknown(f"未知页 第{unknown_hits}次")
         if not return_to_chain(ad):
             return
 
