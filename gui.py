@@ -33,6 +33,7 @@ TICKET = "tasks/通用/fasttap.py"
 DM = "tasks/大麦抢票/dm_ticket.py"
 KUAI = "tasks/快手宝箱/chest_flow.py"
 SHOT = "tasks/通用/shot.py"
+CLIP = "tasks/通用/clip.py"
 WDAUP = "tasks/通用/wda_up.py"
 CLEAR_BG = "tasks/通用/clear_bg.py"
 UNLOCK_PHONE = "tasks/通用/unlock_phone.py"
@@ -92,11 +93,12 @@ OPERATIONS = [
     },
     {
         "group": "通用",
-        "name": "截图看当前画面",
-        "desc": "截一张手机当前屏幕，存到 data\\shots\\now.png，用来量坐标。",
+        "name": "截图到剪贴板",
+        "desc": "截一张手机当前屏幕，直接放进电脑剪贴板，不生成文件；到微信、飞书、画图里 Ctrl+V 就能用。",
         "fields": [],
-        "cmd": lambda v: [PY, SHOT, "data/shots/now.png"],
-        "hint": "截图是 828x1792 像素，像素除以 2 就是点击坐标。",
+        "cmd": lambda v: [PY, CLIP],
+        "hint": "截图是 828x1792 像素，像素除以 2 就是点击坐标。"
+                "要留档再从聊天窗口另存，这个动作不会在 data\\shots 下写文件。",
     },
     {
         "group": "通用",
