@@ -1335,6 +1335,27 @@ def _write_textfield(f, fkind, eid, filled_fields, filled_kinds):
     filled_kinds.add(fkind)
 
 
+def _agree_dot(nodes, agree):
+    """协议文字左侧那个勾选控件。
+
+    iOS 上它可能是 Button / Other / Image 任意一种，尺寸都不大，所以按
+    「同一行、在文字左边、宽高 ≤ 40」来找，取离文字最近（最靠右）的那个。
+    """
+    cands = [x for x in nodes
+             if abs(x["y"] - agree["y"]) < 16
+             and x["x"] + x["w"] <= agree["x"] + 8
+             and 0 < x["w"] <= 40 and 0 < x["h"] <= 40]
+    if not cands:
+        return None
+    return max(cands, key=lambda x: x["x"])
+
+
+def _dot_checked(n):
+    """勾选控件的选中状态：value 为 1/true/checked 视为已勾选。"""
+    v = (n.get("value") or "").strip().lower()
+    return v in ("1", "true", "yes", "on", "checked", "已选中", "已勾选")
+
+
 def _masked_phone(nodes):
     """页面上还有脱敏电话框（192****4229）。这种号是系统带出来的历史值，
     脚本没填过、也看不到中间四位，绝不能当"已填"拿去留资。"""
@@ -1646,13 +1667,23 @@ def handle_lead():
             if not agreed:
                 agree = next((n for n in nodes if any(k in n["name"] for k in AGREEMENT_WORDS)), None)
                 if agree is not None:
-                    dot = next((x for x in nodes if x["type"] == "XCUIElementTypeOther"
-                                and abs(x["y"] - agree["y"]) < 12 and x["x"] < agree["x"]
-                                and 8 <= x["w"] <= 24 and 8 <= x["h"] <= 24), None)
-                    cx, cy = dot["center"] if dot else (max(24, int(agree["x"] - 12)), agree["center"][1])
-                    quick.tap2(cx, cy)
-                    agreed = True
-                    log("  已勾选隐私协议")
+                    box = _agree_dot(nodes, agree)
+                    if box is not None and _dot_checked(box):
+                        # 表单常在上面的选项选完后自动勾上协议（8100 实测），
+                        # 这时再点一下等于取消勾选，提交会被打回。
+                        agreed = True
+                        log("  隐私协议默认已勾选，跳过")
+                    else:
+                        cx, cy = box["center"] if box else (max(24, int(agree["x"] - 12)), agree["center"][1])
+                        quick.tap2(cx, cy)
+                        agreed = True
+                        log("  已勾选隐私协议")
+                        # 点完复核：变回未勾选说明刚才点反了（原本就是勾上的），补点回来
+                        after = _xml_nodes()
+                        box2 = _agree_dot(after, agree)
+                        if box2 is not None and not _dot_checked(box2):
+                            quick.tap2(*[int(v) for v in box2["center"]])
+                            log("  勾选状态点反了，已补点回选中")
 
             # 提交按钮：source 定位优先；封闭 WebView 按钮 source 抓不到，退回 OCR 文字定位
             # 电话必须是完整号：脱敏的历史号一律不用
