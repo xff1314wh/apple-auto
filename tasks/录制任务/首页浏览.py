@@ -272,13 +272,15 @@ def _apply_cli():
     import argparse
     p = argparse.ArgumentParser()
     p.add_argument("videos", nargs="?", default=None)
+    p.add_argument("--videos", dest="videos_opt", default=None)
     p.add_argument("--minutes", dest="minutes", default=None)
     p.add_argument("--like-prob", dest="like_prob", default=None)
     p.add_argument("--app", dest="app", default=None, choices=["kuaishou", "nebula"])
     p.add_argument("--fresh", dest="fresh", default=None)
     a = p.parse_args()
-    if a.videos:
-        VIDEO_COUNT = int(a.videos)
+    _vc = a.videos_opt if a.videos_opt is not None else a.videos
+    if _vc:
+        VIDEO_COUNT = int(_vc)
     if a.minutes:
         MINUTES = float(a.minutes)
         VIDEO_COUNT = 0            # 按时间跑时条数不参与
