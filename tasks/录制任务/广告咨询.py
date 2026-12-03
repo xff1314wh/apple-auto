@@ -279,7 +279,7 @@ ISSUES = [
      "max_rounds": 2, "note": "WebView 定位授权，点不允许拒绝"},
     {"name": "再看1个金币弹窗", "keywords": ["再看1个", "再看一个"],
      "points": [{"action": "tap", "x": 208, "y": 515, "label": "领取奖励接下一"}],
-     "max_rounds": 1, "note": "「再看1个·最高领3000金币」浮层：点「领取奖励」接住下一条广告；点 × 会回任务中心断链"},
+     "max_rounds": 3, "note": "「再看1个·最高领3000金币」浮层的兜底处置（正常路径由 run_ad 的 promo 分支接管）；点 × 会回任务中心断链"},
 ]
 GUARD = IssueGuard(ISSUES, quick, ocr_mod=ocr_mod, checker_mod=checker_mod,
                    post_action_sleep=0.1, recheck_gap=0.1)
@@ -2975,6 +2975,35 @@ def observe(need_nodes=False):
             "platform": platform, "bundle": cur or ""}
 
 
+def _promo_open(items, nodes=None):
+    """「再看1个 · 最高领3000金币」浮层是否在屏上。
+
+    这是广告链的正常接续环节（领完这条接下一集），不是异常弹窗：它压在结算页上，
+    顶部「已成功领取」胶囊还在。若当成播放页处理，run_ad 会反复等倒计时 / 点胶囊，
+    胶囊点不到，12 步 × 22 秒全空转 —— 现象就是"这一页卡死了"。
+    """
+    if hit(items, WATCH_PROMO_WORDS) is None:
+        return False
+    return (hit(items, ["领取奖励", "立即领取", "立即观看"]) is not None
+            or _source_hit(nodes or [], ["领取奖励", "立即领取"]))
+
+
+def do_promo(page):
+    """「再看1个」浮层：点「领取奖励」接下一条。
+
+    绝不能点浮层的 ×：实测 × 会把浮层连同广告一起关掉，直接掉回任务中心，链断在这。
+    """
+    it = hit(page["items"], ["领取奖励", "立即领取", "立即观看"])
+    if it is not None:
+        quick.tap2(*[int(v) for v in it.center])
+        log(f"  点「{it.text[:8]}」接下一集")
+    else:
+        log("  没读到「领取奖励」文字，用固定坐标兜底")
+        quick.tap2(*C_WATCH_PROMO_REWARD)
+    time.sleep(1.2)
+    return True
+
+
 def identify(page):
     """返回能力集（多标签，互不排斥）。
 
@@ -2984,7 +3013,7 @@ def identify(page):
     """
     items, nodes = page["items"], page["nodes"]
     caps = {"center": False, "video": False, "consult": False,
-            "form": False, "list": False, "blocked": None}
+            "form": False, "list": False, "promo": False, "blocked": None}
 
     if _is_center(items, nodes):
         caps["center"] = True
@@ -3012,6 +3041,12 @@ def identify(page):
         return caps
     if hit(items, _KS_WEB_WORDS) or _source_hit(nodes, _KS_WEB_WORDS):
         caps["blocked"] = "ksweb"
+        return caps
+
+    # 浮层优先：它盖在结算页上，下面还有「已成功领取」胶囊。先认浮层，
+    # 否则 video 成立，run_ad 去等一个已经走完的倒计时，永远等不出来。
+    if _promo_open(items, nodes):
+        caps["promo"] = True
         return caps
 
     # 播放中：胶囊倒计时 / 暂停恢复 / 播放页样貌，任一成立即算
@@ -3228,8 +3263,8 @@ def run_ad(round_no):
 
         # 同一组能力连续 3 次没变 = 动作没生效（弹窗关不掉 / 返回点不动），
         # 再试只是白烧预算，直接收工去下一条
-        _key = (caps["center"], caps["video"], caps["consult"],
-                caps["form"], caps["list"], caps["blocked"])
+        _key = (caps["center"], caps["video"], caps["consult"], caps["form"],
+                caps["list"], caps["promo"], caps["blocked"])
         if _key == last_key:
             repeat += 1
             if repeat >= 3:
@@ -3245,6 +3280,22 @@ def run_ad(round_no):
             f"video={int(caps['video'])} consult={int(caps['consult'])} "
             f"form={int(caps['form'])} list={int(caps['list'])} "
             f"blocked={caps['blocked'] or '-'}")
+
+        if caps["promo"]:
+            # GUARD 可能已经把这个浮层点掉了，旧帧不能直接用：先确认还在，
+            # 否则固定坐标会落在页面中央（那儿常常是「在线咨询」）
+            now = observe()
+            if not _promo_open(now["items"], now["nodes"]):
+                log("  浮层已消失，重新观察")
+                continue
+            do_promo(now)
+            # 接的是新一条广告：本条的等待 / 领取进度作废，预算重新计时
+            ad = {"round": round_no, "consult": 0, "form": 0,
+                  "waited": False, "claimed": False}
+            t0 = time.time()
+            last_key, repeat = None, 0
+            src_fill = 0
+            continue
 
         if caps["center"]:
             handle_center()
@@ -3302,7 +3353,13 @@ def run_ad(round_no):
             do_claim(page)
             ad["claimed"] = True
             after = shot_items()
-            if hit(after, ["已成功领取", "再看1个"]) is not None:
+            if _promo_open(after):
+                log("  点完胶囊弹「再看1个」浮层，点领取奖励接下一集")
+                do_promo({"items": after, "nodes": []})
+                ad["waited"] = False
+                ad["claimed"] = False
+                continue
+            if hit(after, ["已成功领取"]) is not None:
                 log("  还在已结算页，没切到下一条，退回链上重试")
                 return_to_chain(ad)
                 return
