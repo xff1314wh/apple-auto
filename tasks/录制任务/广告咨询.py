@@ -3542,6 +3542,7 @@ def _apply_cli():
 def main():
     global TASK_BUNDLE
     _apply_cli()
+    OCR_DEVICE = getattr(ocr_mod, "OCR_DEVICE", "cpu")
     max_rounds = DEFAULT_ROUNDS
     rounds = 0
     print(f"=== {TASK_NAME} 启动（Ctrl+C 停止）===")
@@ -3551,6 +3552,23 @@ def main():
         return
     if conn.get("reconnected"):
         print("WDA 会话已重建")
+
+    # 预热 OCR 并把实际生效的设备打出来。引擎是懒加载的：不预热的话首次识别要等
+    # 1.5~10 秒；而且只有真跑过一帧，device_info() 才知道 GPU 到底起没起来
+    # （--ocr-device gpu 只是请求，CUDA 不可用时会静默回落到 CPU）。
+    _t = time.time()
+    _frame, _ferr = quick.shot_bytes()
+    if _frame:
+        try:
+            ocr_mod.recognize(_frame)
+        except Exception as _e:
+            log(f"OCR 预热失败：{type(_e).__name__}: {str(_e)[:60]}")
+    _dev = ocr_mod.device_info()
+    _want = (OCR_DEVICE or "cpu").lower()
+    if _want != _dev:
+        log(f"OCR 设备：{_dev}（请求的是 {_want}，已回落）预热 {time.time() - _t:.1f}s")
+    else:
+        log(f"OCR 设备：{_dev}，预热 {time.time() - _t:.1f}s")
     # 前台已经停在快手系某个 App 时跟随它：用户在快手做任务，不能按默认参数把他切到极速版
     cur_app = quick.active_bundle()
     if cur_app in KUAISHOU_BUNDLES and cur_app != TASK_BUNDLE:
