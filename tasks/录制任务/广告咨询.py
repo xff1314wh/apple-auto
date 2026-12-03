@@ -2191,6 +2191,29 @@ def close_ad(max_layers=8):
             log("  顶部胶囊在 → 已在播放页，停止继续返回")
             return True
 
+        # 从第三方 App 切回来、或聚合页点开又退回的落地页，页面上还挂着咨询入口：
+        # 先把咨询做了再继续退。直接退到播放页的话这条广告的咨询就永远没机会点
+        # （8101 实测：点详情跳走再切回来，咨询按钮明明在，脚本却一路退掉）。
+        _cb_frame = None
+        _has_consult = bool(_source_hit(nodes, CONSULT_ONLY))
+        if not _has_consult and not nodes:
+            # 封闭 WebView 时 source 整棵树拿不到，只能看帧
+            _cb_frame = shot_items()
+            _has_consult = hit(_cb_frame, CONSULT_ONLY) is not None
+        if "consult" not in tried and _has_consult:
+            tried.add("consult")
+            log("  落地页挂着咨询入口，先点开咨询再返回")
+            _cb = hit(_cb_frame or shot_items(), CONSULT_ONLY)
+            if _cb is not None:
+                quick.tap2(*[int(v) for v in _cb.center])
+                time.sleep(POST_OPEN)
+                _after = shot_items()
+                _k2 = classify(_after, _xml_nodes())
+                log(f"  点开后判为 {_k2}")
+                if _k2 in ("lead", "chat"):
+                    handle_opened(_k2)
+            continue
+
         # 挽留卡（「继续浏览」）挡在中间时，先按「仍然离开」把退出继续下去
         if _source_hit(nodes, ["继续浏览"]) and _dismiss_leave_dialog(nodes):
             continue
