@@ -41,10 +41,14 @@ SWIPE_FROM = (207, 720)      # 上滑：从下方拖到上方
 SWIPE_TO = (207, 240)
 SWIPE_MS = 320
 TAB_HOME = (43, 840)         # 底部「首页」，OCR 认不出时兜底
+# 底部「精选」兜底坐标（8100 真机实测）。普通快手的「首页」是关注页，
+# 算法推荐信息流在「精选」；极速版没有精选，只有首页/朋友。
+TAB_FEED_PT = {"com.jiangjia.gif": (125, 840)}
 C_BACK = (27, 60)            # 左上返回
 
-# 首页信息流里的强特征：底部 tab 栏
-FEED_TABS = ("首页", "朋友", "消息", "我")
+# 底部 tab 栏：普通快手 首页/精选/消息/我，极速版 首页/朋友/消息/我
+FEED_TABS = ("首页", "精选", "朋友", "消息", "我")
+FEED_ENTRY = ("精选", "首页")   # 进信息流优先点「精选」
 LIVE_WORDS = ["正在直播", "人在线", "在线人数", "观众榜", "讲解中"]
 
 ISSUES = [
@@ -142,21 +146,37 @@ def _is_live(items):
     return any(w.lower() in text for w in LIVE_WORDS)
 
 
-def _home_tab(items):
-    """首页底部「首页」：有它就是在信息流里（结果页/详情页没有底部 tab）。"""
+def _bottom_tab(items, words):
+    """底部 tab 栏（y >= 780）里命中 words 的那一项。"""
     for it in items:
         t = (it.text or "").replace(" ", "").strip()
-        if t == "首页" and it.center[1] >= 780:
+        if t in words and it.center[1] >= 780:
+            return it
+    return None
+
+
+def _home_tab(items):
+    """底部任一主 tab：认得出就说明踩在主界面上（结果页/详情页没有底部 tab）。"""
+    return _bottom_tab(items, FEED_TABS)
+
+
+def _feed_tab(items):
+    """该进的那个信息流页签：优先「精选」，极速版没有就退回「首页」。"""
+    for w in FEED_ENTRY:
+        it = _bottom_tab(items, (w,))
+        if it is not None:
             return it
     return None
 
 
 def _in_feed(items=None):
     items = shot_items() if items is None else items
-    if _home_tab(items) is not None:
-        return True
-    text = " ".join((it.text or "") for it in items)
-    return all(w in text for w in ("朋友", "我")) and "消息" in text
+    # 底部 tab 栏至少认得出两个才算主界面；单认一个容易把详情页底部的
+    # 「首页」字样误判成 tab（普通快手没有「朋友」，旧判定在它上面恒为 False）。
+    n = sum(1 for it in items
+            if (it.text or "").replace(" ", "").strip() in FEED_TABS
+            and it.center[1] >= 780)
+    return n >= 2
 
 
 def _tap_back_arrow():
@@ -173,24 +193,30 @@ def _tap_back_arrow():
 
 
 def goto_home():
-    """回到首页信息流：逐层点返回，认到底部 tab 就点「首页」，实在不行重开 App。"""
+    """回到推荐信息流：逐层点返回，认到底部 tab 就点「精选」（极速版点「首页」）。"""
     for _ in range(4):
         items = shot_items()
+        tab = _feed_tab(items)
+        if tab is not None:
+            if tab.text.strip() != "精选":
+                log("底部没有「精选」，退用「首页」页签", "WARN")
+            quick.tap2(int(tab.center[0]), int(tab.center[1]))
+            time.sleep(0.8)
+            return _in_feed()
         if _in_feed(items):
-            tab = _home_tab(items)
-            if tab is not None:
-                quick.tap2(int(tab.center[0]), int(tab.center[1]))
-                time.sleep(0.8)
             return True
         _tap_back_arrow()
-    log("退不回首页，切前台重新拉起", "WARN")
+    log("退不回信息流，切前台重新拉起", "WARN")
     quick.open_app(KUAISHOU_BUNDLE)
     time.sleep(3.0)
     quick.ensure_session()
     items = shot_items()
-    if _in_feed(items):
-        return True
-    quick.tap2(*TAB_HOME)
+    tab = _feed_tab(items)
+    if tab is not None:
+        quick.tap2(int(tab.center[0]), int(tab.center[1]))
+        time.sleep(0.8)
+        return _in_feed()
+    quick.tap2(*TAB_FEED_PT.get(KUAISHOU_BUNDLE, TAB_HOME))
     time.sleep(0.8)
     return _in_feed()
 
