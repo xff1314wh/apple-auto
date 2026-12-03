@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
 """自动化流程：快手极速版「看广告得金币」咨询任务
 
-流程（一轮 = 看完一条广告并完成一次咨询互动）：
-  任务中心 → 领福利 → 广告播放页（等倒计时）→ 点咨询按钮进落地页
-  → 按落地页类型分支处置（电话/空结果/留资/在线聊天/聚合流）→ 容器返回回播放页
-  → 胶囊 × → 领取奖励 → 下一条。
+流程（一轮 = 一条广告，走一次状态机）：
+  任务中心 → 领福利 → 广告播放页
+  → 做转化（留资表单 / 在线咨询，各限一次，两个都做）→ 退回播放页
+  → 等倒计时到「已成功领取」→ 胶囊 × → 领取奖励 → 下一条。
+
+结构分四层（见 run_ad 上方说明）：
+  observe() 抓一帧 + source + 前台归属 → identify() 返回能力集（可多标签共存）
+  → do_*() 做一件事 → run_ad() 按「转化 → 等时长 → 领取」排顺序。
+  classify() 保留给点开后的二次判定用；run_once 是入口，旧实现留在 _run_once_legacy。
 
 坐标均按 iPhone 11 逻辑分辨率 414×896 标定；换机型需重新标定。
 分支判定靠 OCR 关键词；不可由 WDA source 定位的 WebView 悬浮按钮用 OCR 中心兜底坐标。
@@ -2191,29 +2196,6 @@ def close_ad(max_layers=8):
             log("  顶部胶囊在 → 已在播放页，停止继续返回")
             return True
 
-        # 从第三方 App 切回来、或聚合页点开又退回的落地页，页面上还挂着咨询入口：
-        # 先把咨询做了再继续退。直接退到播放页的话这条广告的咨询就永远没机会点
-        # （8101 实测：点详情跳走再切回来，咨询按钮明明在，脚本却一路退掉）。
-        _cb_frame = None
-        _has_consult = bool(_source_hit(nodes, CONSULT_ONLY))
-        if not _has_consult and not nodes:
-            # 封闭 WebView 时 source 整棵树拿不到，只能看帧
-            _cb_frame = shot_items()
-            _has_consult = hit(_cb_frame, CONSULT_ONLY) is not None
-        if "consult" not in tried and _has_consult:
-            tried.add("consult")
-            log("  落地页挂着咨询入口，先点开咨询再返回")
-            _cb = hit(_cb_frame or shot_items(), CONSULT_ONLY)
-            if _cb is not None:
-                quick.tap2(*[int(v) for v in _cb.center])
-                time.sleep(POST_OPEN)
-                _after = shot_items()
-                _k2 = classify(_after, _xml_nodes())
-                log(f"  点开后判为 {_k2}")
-                if _k2 in ("lead", "chat"):
-                    handle_opened(_k2)
-            continue
-
         # 挽留卡（「继续浏览」）挡在中间时，先按「仍然离开」把退出继续下去
         if _source_hit(nodes, ["继续浏览"]) and _dismiss_leave_dialog(nodes):
             continue
@@ -2895,7 +2877,370 @@ def _goto_center(tries=2):
     return False
 
 
-def run_once(round_no):
+# ============ 流程骨架：观察 → 识别 → 动作 → 状态机 ============
+# 旧流程的问题是结构性的，不是某一行写错：
+#   1. classify 用 23 个 if 的先后顺序表达业务优先级，一个页面只能是一种类型。
+#      「既有详情入口又有咨询按钮」必须二选一，顺序错一位就整类失效 ——
+#      consult 排在 aggregate 后面，带「查看详情」的页面就永远点不到咨询。
+#   2. run_once 的 for depth in range(4) 除了 rules/appstore 全 break，实际只处理一层。
+#   3. 没有任何对象记得"这条广告的咨询点没点"，一跳第三方 App 再切回来，进度全丢。
+# 新骨架四层，各自只干一件事：
+#   observe()   只抓：一帧 OCR + 一棵 source + 前台归属
+#   identify()  只认：返回能力集，多标签可同时成立，不排序、不互斥
+#   do_*()      只做：一件事一个函数，只返回成没成，内部自己复核
+#   run_ad()    只排：一条广告 = 做转化（留资 / 咨询）→ 看够时长 → 领取 → 下一条
+#
+# 时间预算：每个动作开始前先看剩余预算，不够就不开始。宁可少做一个转化，
+# 绝不做半截（半填的表单比没填更糟：可能提交空表 / 卡在键盘态）。
+AD_BUDGET = 150.0        # 单条广告总预算（秒）
+CONSULT_BUDGET = 30.0    # 咨询动作预算：点开 + 发话术 + 退
+FORM_BUDGET = 70.0       # 留资表单预算（字段多，给足）
+RESERVE_BUDGET = 30.0    # 留给「等倒计时 + 领取」的保底，任何转化都不能吃掉
+MAX_STEPS = 12           # 单条广告最多「观察-动作」轮次
+MAX_CONSULT = 1          # 每条广告最多点开几次咨询
+MAX_FORM = 1             # 每条广告最多填几次表单
+
+
+def observe():
+    """一次抓齐判定所需的一切，返回 page 字典。
+
+    platform 在这里一次算清，后面不再各问一遍"前台是谁"：
+      ks       = 本轮目标 App
+      ks_other = 另一个快手系 App（走错场，要切回来）
+      third    = 第三方 App（微信 / 浏览器 / 商家自己的 App）
+    取不到 bundle 时按 ks 处理：宁可少切一次前台，也不在自家 App 里瞎 activate。
+    """
+    items = shot_items()
+    nodes = _xml_nodes() or []
+    cur = quick.active_bundle()
+    if not cur or cur == TASK_BUNDLE:
+        platform = "ks"
+    elif cur in KUAISHOU_BUNDLES:
+        platform = "ks_other"
+    else:
+        platform = "third"
+    return {"items": items, "nodes": nodes,
+            "ocr": " ".join((it.text or "") for it in items),
+            "src": " ".join(str(n["name"] or "") for n in nodes),
+            "platform": platform, "bundle": cur or ""}
+
+
+def identify(page):
+    """返回能力集（多标签，互不排斥）。
+
+    和旧 classify 的根本区别：不回答"这是什么页"，只回答"这页能做什么"。
+    「播放中」和「有咨询入口」可以同时为真 —— 播放页底部本来就常挂咨询按钮，
+    旧流程互斥只能二选一，于是要么错过咨询、要么把播放页判成落地页白等。
+    """
+    items, nodes = page["items"], page["nodes"]
+    caps = {"center": False, "video": False, "consult": False,
+            "form": False, "list": False, "blocked": None}
+
+    if _is_center(items, nodes):
+        caps["center"] = True
+        return caps
+
+    # 障碍层：只解障，一句转化都不做（收银台点错一下就是下单）
+    if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
+        caps["blocked"] = "pay"
+        return caps
+    if _appstore_nodes(nodes) or _looks_appstore(items):
+        caps["blocked"] = "appstore"
+        return caps
+    if hit(items, GOODS_WORDS) or _source_hit(nodes, GOODS_WORDS):
+        caps["blocked"] = "goods"
+        return caps
+    if _looks_rules(items):
+        caps["blocked"] = "rules"
+        return caps
+    if _source_hit(nodes, LIVE_SOURCE_WORDS) or _ocr_live(items):
+        caps["blocked"] = "live"
+        return caps
+    if (hit(items, LOGIN_WORDS) or _source_hit(nodes, LOGIN_WORDS)) \
+            and not _is_lead_form(nodes, items):
+        caps["blocked"] = "login"
+        return caps
+    if hit(items, _KS_WEB_WORDS) or _source_hit(nodes, _KS_WEB_WORDS):
+        caps["blocked"] = "ksweb"
+        return caps
+
+    # 播放中：胶囊倒计时 / 暂停恢复 / 播放页样貌，任一成立即算
+    cap = _capsule_from_nodes(nodes)
+    if cap is not None and _capsule_pending(cap.get("text")):
+        caps["video"] = True
+    elif hit(items, RESUME_WORDS) is not None:
+        caps["video"] = True
+    elif _has_countdown_capsule(items) and not _countdown_done(items):
+        caps["video"] = True
+    elif _countdown_done(items):
+        # 倒计时已结束（胶囊变「已成功领取」）仍然算在这条播放页上：
+        # 不算的话 waited 之后 video 变 False，领取那步永远进不去，整轮卡在这里。
+        # 转化（form / consult）在这条之前判，所以落地页上的残留胶囊不会抢走转化。
+        caps["video"] = True
+    elif _on_player(items):
+        caps["video"] = True
+
+    # 能力层：与 video 共存
+    has_tf = any(n["type"] == "XCUIElementTypeTextField" for n in nodes)
+    if _is_lead_form(nodes, items) or \
+            (has_tf and (hit(items, _LEAD_WORDS) or _source_hit(nodes, _LEAD_WORDS))):
+        caps["form"] = True
+    if hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS):
+        caps["consult"] = True        # 已经在会话里，按咨询处置
+        caps["video"] = False         # 会话页没有倒计时，别在这儿等
+    elif hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
+        caps["consult"] = True
+    if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 2 \
+            and not caps["form"]:
+        caps["list"] = True
+    return caps
+
+
+# ---- 动作层：只回答"成没成"，内部自己循环复核 ----
+def do_consult(page):
+    """咨询：已在会话里就直接发话术；否则点咨询入口进会话。
+
+    只认 CONSULT_ONLY 窄表，不碰购买 / 浏览类按钮：旧 open_consult 用宽表
+    （含「立即购买 / 去购买 / 立即抢购」）还带固定坐标兜底，落在商品页就是下单风险。
+    """
+    if hit(page["items"], _CHAT_WORDS) is not None or _source_hit(page["nodes"], _CHAT_WORDS):
+        log("  已在咨询会话页，直接发话术")
+        return handle_chat()
+    it = hit(page["items"], CONSULT_ONLY)
+    if it is None:
+        log("  咨询入口：OCR 没找到，不盲点固定坐标")
+        return False
+    quick.tap2(*[int(v) for v in it.center])
+    time.sleep(POST_OPEN)
+    after = shot_items()
+    # 首点常只展开卡片，二次点才真跳；已经在会话里就别再点
+    if hit(after, _CHAT_WORDS) is None:
+        btn = hit(after, CONSULT_ONLY)
+        if btn is not None:
+            quick.tap2(*[int(v) for v in btn.center])
+            time.sleep(POST_OPEN)
+            after = shot_items()
+    nodes = _xml_nodes()
+    if hit(after, _CHAT_WORDS) is not None or _source_hit(nodes, _CHAT_WORDS):
+        return handle_chat()
+    k = classify(after, nodes)
+    log(f"  点开后判为 {k}")
+    if k == "lead":
+        return do_form(observe())
+    if k == "chat":
+        return handle_chat()
+    return False
+
+
+def do_form(page):
+    """留资表单：字段语义分类后逐块填，提交到即退。"""
+    log("  留资表单：按字段语义填")
+    return handle_lead()
+
+
+def do_browse(page, swipes=None):
+    """没有入口时拟人浏览：上下滑几下，不点击。"""
+    browse_in_place(swipes, quiet=True)
+    return True
+
+
+def do_wait(page):
+    """等倒计时到「已成功领取」。"""
+    return wait_countdown()
+
+
+def do_claim(page):
+    """胶囊 × → 领取奖励 → 下一条。"""
+    next_ad()
+    return True
+
+
+def handle_block(blocked, page):
+    """障碍层处置：只解障，不转化。"""
+    if blocked == "rules":
+        close_rules(page["items"])
+        return True
+    if blocked == "live":
+        return _exit_live()
+    if blocked == "ksweb":
+        log("  快手活动页：点左上返回")
+        quick.tap2(*C_KS_BACK)
+        time.sleep(1.1)
+        return True
+    if blocked == "login":
+        log("  登录/验证墙：不填资料，直接退")
+        return close_ad()
+    log(f"  未处置的障碍类型 {blocked}，直接退回")
+    return close_ad()
+
+
+def return_to_chain(ad=None):
+    """只负责回到广告链（播放页 / 任务中心），不做转化动作。
+
+    退出函数只管退；点不点咨询由 run_ad 按 ad 里的进度决定，
+    不再像之前那样把业务动作塞进 close_ad。
+    """
+    if not close_ad():
+        return False
+    after = shot_items()
+    if _on_center(after):
+        log("  退到任务中心，点领福利重新接广告链")
+        handle_center()
+    return True
+
+
+def run_ad(round_no):
+    """一条广告的状态机：观察 → 认能力 → 做一件 → 再观察。
+
+    和旧 run_once 的区别：
+      1. 每步只做一件事，做完必须重新 observe，不靠一次 if-else 走到底；
+      2. 转化进度记在 ad 里，跳第三方 App 再切回来也不丢；
+      3. 有步数上限和总时长预算，认不出的页面不会空转。
+    """
+    log(f"--- 第 {round_no} 轮开始 ---")
+    ensure_unlocked()
+    if not _back_to_ks():
+        log("  切不回目标 App，本轮跳过")
+        return
+    ensure_chain()
+
+    t0 = time.time()
+    ad = {"round": round_no, "consult": 0, "form": 0,
+          "waited": False, "claimed": False}
+    unknown_hits = 0
+    last_key, repeat = None, 0
+
+    def left():
+        return AD_BUDGET - (time.time() - t0)
+
+    for step in range(MAX_STEPS):
+        page = observe()
+
+        if page["platform"] != "ks":
+            log(f"  前台 {page['bundle'] or '未知'}，先切回 {TASK_BUNDLE}")
+            if not _back_to_ks():
+                log("  切不回来，本轮跳过")
+                return
+            continue
+
+        if not page["items"] and not page["nodes"]:
+            time.sleep(POLL_GAP)
+            continue
+
+        # 弹窗 / 暂停 / 系统 Alert：先解掉，页面变了就重新观察，不在旧帧上硬判
+        acted = False
+        if grant_system_alert(page["items"]) is True:
+            acted = True
+        if _resume_play(page["items"]):
+            acted = True
+        if open_popup_main(page["items"]):
+            acted = True
+        GUARD.check_and_handle(page["items"])
+        if acted:
+            continue
+
+        caps = identify(page)
+
+        # 同一组能力连续 3 次没变 = 动作没生效（弹窗关不掉 / 返回点不动），
+        # 再试只是白烧预算，直接收工去下一条
+        _key = (caps["center"], caps["video"], caps["consult"],
+                caps["form"], caps["list"], caps["blocked"])
+        if _key == last_key:
+            repeat += 1
+            if repeat >= 3:
+                log("  同一页面连续 3 次没变化，本轮收工")
+                return_to_chain(ad)
+                return
+        else:
+            last_key, repeat = _key, 0
+
+        log(f"  [第{step + 1}步 剩{left():.0f}s] center={int(caps['center'])} "
+            f"video={int(caps['video'])} consult={int(caps['consult'])} "
+            f"form={int(caps['form'])} list={int(caps['list'])} "
+            f"blocked={caps['blocked'] or '-'}")
+
+        if caps["center"]:
+            handle_center()
+            continue
+
+        if caps["blocked"]:
+            if caps["blocked"] in ("pay", "goods"):
+                log(f"  {caps['blocked']} 页：不点任何内容，等倒计时后下一条")
+                wait_countdown()
+                next_ad()
+                return
+            if caps["blocked"] == "appstore":
+                close_appstore(page["items"], page["nodes"])
+                continue
+            handle_block(caps["blocked"], page)
+            continue
+
+        # —— 转化（重点）：留资 > 咨询。两个都做，各限一次 ——
+        # 预算不够就整条跳过，不做半截；剩下的时间留给等倒计时和领取，保证链不断
+        if caps["form"] and ad["form"] < MAX_FORM:
+            if left() >= FORM_BUDGET + RESERVE_BUDGET:
+                ad["form"] += 1
+                do_form(page)
+                return_to_chain(ad)
+            else:
+                log(f"  留资页：剩余 {left():.0f}s 不够填表，跳过，保链优先")
+                if not return_to_chain(ad):
+                    return
+            continue
+
+        if caps["consult"] and ad["consult"] < MAX_CONSULT:
+            if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
+                ad["consult"] += 1
+                do_consult(page)
+                return_to_chain(ad)
+            else:
+                log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
+                if not return_to_chain(ad):
+                    return
+            continue
+
+        if caps["video"]:
+            if not ad["waited"]:
+                if do_wait(page):
+                    ad["waited"] = True
+                    continue
+                # 两帧没胶囊：多半退到中间层了，退回链上重来（不算等过）
+                if not return_to_chain(ad):
+                    return
+                continue
+            # 播完后盖的「额外金币」弹层会挡住切条，有就领（15s），没有立即返回；
+            # 预算不够就直接跳过，别为额外金币把这一条拖到超时
+            if left() >= 25.0:
+                claim_extra_coin(page["items"])
+            do_claim(page)
+            ad["claimed"] = True
+            return
+
+        if caps["list"]:
+            if only_live_cards(page["items"]):
+                log("  卡片全是直播入口，等倒计时后下一条")
+                wait_countdown()
+                next_ad()
+                return
+            if not tap_in_aggregate(page["items"]):
+                do_browse(page, 1)
+            continue
+
+        unknown_hits += 1
+        if unknown_hits >= 2:
+            log("  连续两页都认不出，本轮收工")
+            return_to_chain(ad)
+            return
+        log("  没有可做的动作，浏览后退回广告链")
+        do_browse(page)
+        if not return_to_chain(ad):
+            return
+
+    log(f"  步数用完（{MAX_STEPS} 步 / 剩{left():.0f}s），本轮收工")
+    return_to_chain(ad)
+
+
+def _run_once_legacy(round_no):
     log(f"--- 第 {round_no} 轮开始 ---")
     # 上一轮可能停在第三方 App / 落地层里，先把快手切回前台再判断：
     # 否则第一帧抓的是别人家的页面，后面必然判 unknown
@@ -3121,6 +3466,11 @@ def run_once(round_no):
         else:
             next_ad()
     log(f"--- 第 {round_no} 轮结束 ---")
+
+
+def run_once(round_no):
+    """入口：一条广告 = 一次状态机跑完。旧实现留在 _run_once_legacy 备查。"""
+    return run_ad(round_no)
 
 
 def _apply_cli():
