@@ -1271,6 +1271,51 @@ def _card_of(nodes, s):
     return best
 
 
+def _geom_option_rows(nodes):
+    """按几何形状找「一行几个等大卡片」的单选组，完全不看文案。
+
+    H5 表单的档位是列不完的：1-3颗 / 5千-1万 / 1年以上 / 没听过 / 已婚 / 二胎 …
+    只认词表的实现在遇到词表外的档位时，整组一个都不点，提交时被前端必填校验
+    打回（实测美团种植牙：年龄点上了，数量 / 预算 / 时间三组全空）。但它们的布局
+    是同一个模子：同一行 2~4 个宽高相近的圆角卡片。这里只认形状，标题认不出也能点。
+    """
+    cands = []
+    for n in nodes:
+        if n["type"] not in ("XCUIElementTypeStaticText", "XCUIElementTypeButton"):
+            continue
+        t = (n.get("name") or "").strip()
+        if not t or len(t) > 14 or "收起" in t or "展开" in t:
+            continue
+        card = _card_of(nodes, n) or n
+        w, h = (card.get("w") or 0), (card.get("h") or 0)
+        # 比例判定：太扁是普通文字行，太宽是输入框 / 整条大按钮
+        if h < 24 or not (1.6 <= w / float(h) <= 4.6):
+            continue
+        cands.append({"label": t,
+                      "center": (int(card["center"][0]), int(card["center"][1])),
+                      "w": w, "h": h})
+    if not cands:
+        return []
+    cands.sort(key=lambda c: (c["center"][1], c["center"][0]))
+    rows, cur = [], [cands[0]]
+    for c in cands[1:]:
+        if c["center"][1] - cur[0]["center"][1] > 16:
+            rows.append(cur)
+            cur = [c]
+        else:
+            cur.append(c)
+    rows.append(cur)
+    out = []
+    for row in rows:
+        if len(row) < 2:
+            continue
+        ws = [c["w"] for c in row]
+        if max(ws) - min(ws) > 36:      # 宽度不齐，多半是标题 + 值这种行，不是选项组
+            continue
+        out.append(sorted(row, key=lambda c: c["center"][0]))
+    return out
+
+
 def _field_blocks(nodes):
     """按纵向把 source 节点切成字段块：标题下方最近的输入框 / 单选选项归属到该标题。
 
@@ -1592,6 +1637,7 @@ def handle_lead():
     """
     used_opts = set()
     used_opt_names = set()   # 已点过的单选选项文字，二次点会取消选中
+    tapped_pts = []          # 已点过的选项中心，label 对不上时按坐标兜底去重
     filled_fields = set()    # 已填输入框坐标（同屏兜底去重）
     filled_keys = set()      # 已填输入框语义 key（跨滚动去重）
     filled_kinds = set()     # 已填字段类别：phone / name / text
@@ -1642,6 +1688,7 @@ def handle_lead():
                         continue
                     quick.tap2(*opt["center"])
                     used_opt_names.add(oname)
+                    tapped_pts.append((int(opt["center"][0]), int(opt["center"][1])))
                     log(f"  source 点选选项 {oname}（{b['title']}）")
 
             # 未归属到标题的输入框：兜底按占位词分类填
@@ -1663,6 +1710,22 @@ def handle_lead():
 
             # 收键盘，避免遮挡协议行 / 下拉
             _hide_keyboard()
+
+            # 几何兜底：按「一行几个等大卡片」认单选组，补齐词表 / 归属窗口漏掉的组。
+            # 必须放在收键盘之后 —— 键盘弹着时整页上移 200pt，卡片坐标是偏的。
+            for row in _geom_option_rows(nodes):
+                pref = next((o for o in row
+                             if any(w in o["label"] for w in OPTION_PREFER)), None)
+                o = pref or row[0]
+                if o["label"] in used_opt_names:
+                    continue
+                if any(abs(o["center"][0] - x) < 18 and abs(o["center"][1] - y) < 18
+                       for x, y in tapped_pts):
+                    continue
+                quick.tap2(*o["center"])
+                used_opt_names.add(o["label"])
+                tapped_pts.append(o["center"])
+                log(f"  点选选项 {o['label']}（几何组 y={o['center'][1]}）")
 
             # 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项。
             # 必须放在收键盘之后：键盘弹出时整页上移 200pt，按坐标点会点到别的地方
