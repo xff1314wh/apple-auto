@@ -224,6 +224,12 @@ _DETAIL_ENDS = ["查看详情", "去看看", "立即查看", "了解更多",
 _APP_CTA_WORDS = ("立即下载", "去下载", "免费下载", "下载app", "下载App",
                   "立即安装", "去安装", "打开app", "打开App")
 
+# 落地页「获取专属方案！/ 免费获取方案」这类转化 CTA：点它才进留资表单。
+# 「在线咨询」进的多是咨询预约列表 / 空页，点错门就永远填不上表。
+LEAD_CTA = ["获取专属方案", "获取方案", "免费获取方案", "领取专属方案",
+            "获取定制方案", "免费获取定制", "获取1v1", "1v1定制",
+            "获取专属报价", "免费获取报价", "立即获取方案", "获取专属"]
+
 CONSULT_ONLY = ["立即咨询", "在线咨询", "免费咨询", "预约咨询",
                 "免费预约", "立即预约", "预约体验", "马上预约",
                 "免费申请", "在线申请", "测评申请"]
@@ -279,7 +285,7 @@ ISSUES = [
      "max_rounds": 2, "note": "WebView 定位授权，点不允许拒绝"},
     {"name": "再看1个金币弹窗", "keywords": ["再看1个", "再看一个"],
      "points": [{"action": "tap", "x": 208, "y": 515, "label": "领取奖励接下一"}],
-     "max_rounds": 3, "note": "「再看1个·最高领3000金币」浮层的兜底处置（正常路径由 run_ad 的 promo 分支接管）；点 × 会回任务中心断链"},
+     "max_rounds": 30, "note": "「再看1个·最高领3000金币」浮层的兜底处置（正常路径由 run_ad 的 promo 分支接管）；点 × 会回任务中心断链"},
 ]
 GUARD = IssueGuard(ISSUES, quick, ocr_mod=ocr_mod, checker_mod=checker_mod,
                    post_action_sleep=0.1, recheck_gap=0.1)
@@ -1048,6 +1054,11 @@ def _hold_seconds(items):
     倒计时没走完就点胶囊 ×，快手会把这个弹窗甩出来。它不是失败，是一句
     "还差 11 秒"——读出来，等够再点，这条就还能领到，不用白扔掉整轮。
     """
+    # 正常倒计时胶囊也写「18s后可领取758金币」，那不是挽留弹窗。
+    # 唯一的区别是有没有「继续观看」按钮 —— 必须同时命中才算，否则整条链会被
+    # 误判成"倒计时没走完"，每条广告都卡在等待里。
+    if hit(items, ["继续观看", "继续播放", "继续看"]) is None:
+        return None
     for it in items:
         t = (it.text or "").replace(" ", "")
         m = (re.search(r"再看(\d+)秒", t)
@@ -1243,6 +1254,46 @@ def _first_option(items, used):
     return None
 
 
+_NOISE_WORDS = ("km", "公里", "￥", "¥", "预约", "收藏", "导航", "电话", "评分",
+                "★", "已售", "人均", "营业", "评价", "推荐", "详情", "抢购")
+
+
+def _not_option_label(t):
+    """商户卡片 / 价格 / 距离这类同排等宽文字不是选项，别误点。
+
+    真机踩到的坑：留资表单下面紧接「为您精选推荐」的商户卡片，★4.4 / 11.7km /
+    ￥1 / 预约 也排成整齐一行，几何分组会把它们当成一组，第一下就点到「预约」。
+    """
+    tl = (t or "").lower()
+    if any(w in tl for w in _NOISE_WORDS):
+        return True
+    if re.match(r"^[\d.,%]+$", t or ""):     # 4.4 / 11.7 / 220 这种纯数字
+        return True
+    return False
+
+
+# 表单字段标题词：只用来确认"这一行确实是某字段的档位"，不参与选项识别
+_FORM_TITLE_WORDS = ("年龄", "预算", "时间", "数量", "性别", "意向", "城市", "方案",
+                     "收入", "职业", "学历", "程度", "面积", "车型", "品牌", "门店",
+                     "姓名", "人数", "区域", "部位", "症状")
+
+
+def _under_form_title(y, items):
+    """这一行选项正上方 22~115pt 有没有表单标题（带 * 或含字段词）。
+
+    真机踩到的坑：页头「齿科答疑 / 定制服务 / 官方导购」和下面的商户卡片
+    「★4.4 / 11.7km / 预约」也排成整齐一行，纯几何会把它们当成单选组点下去。
+    """
+    for it in items:
+        t = (it.text or "").strip()
+        dy = y - it.center[1]
+        if not (22 <= dy <= 115):
+            continue
+        if t.startswith("*") or any(w in t for w in _FORM_TITLE_WORDS):
+            return True
+    return False
+
+
 def _ocr_option_rows(items):
     """从 OCR 结果里按「同一行几个等宽短文本」聚出单选组，不依赖 source。
 
@@ -1257,6 +1308,8 @@ def _ocr_option_rows(items):
         if not t or len(t) > 12:
             continue
         if any(k in t for k in ("收起", "展开", "请选择", "验证码")):
+            continue
+        if _not_option_label(t):
             continue
         if not it.box or len(it.box) < 4:
             continue
@@ -1367,6 +1420,8 @@ def _geom_option_rows(nodes):
             continue
         t = (n.get("name") or "").strip()
         if not t or len(t) > 14 or "收起" in t or "展开" in t:
+            continue
+        if _not_option_label(t):
             continue
         card = _card_of(nodes, n) or n
         w, h = (card.get("w") or 0), (card.get("h") or 0)
@@ -1727,6 +1782,17 @@ def handle_lead():
     for screen in range(3):
         items = shot_items()
         GUARD.check_and_handle(items)
+        taps_before = len(tapped_pts)
+
+        # 折叠分组（「预算范围  展开」那种）：选项压根不在屏上，先点开再重抓一帧。
+        # 真机上这一组默认是收起的，不展开就永远只有标题没有档位。
+        exp = hit(items, ["展开"])
+        if exp is not None:
+            quick.tap2(int(exp.center[0]), int(exp.center[1]))
+            log("  点「展开」放出折叠分组")
+            time.sleep(0.7)
+            items = shot_items()
+
         nodes = _xml_nodes()
 
         if nodes:
@@ -1796,6 +1862,8 @@ def handle_lead():
             # 几何兜底：按「一行几个等大卡片」认单选组，补齐词表 / 归属窗口漏掉的组。
             # 必须放在收键盘之后 —— 键盘弹着时整页上移 200pt，卡片坐标是偏的。
             for row in _geom_option_rows(nodes):
+                if not _under_form_title(row[0]["center"][1], items):
+                    continue      # 商户卡片 / 页头 tab，不是表单档位
                 pref = next((o for o in row
                              if any(w in o["label"] for w in OPTION_PREFER)), None)
                 o = pref or row[0]
@@ -1808,6 +1876,25 @@ def handle_lead():
                 used_opt_names.add(o["label"])
                 tapped_pts.append(o["center"])
                 log(f"  点选选项 {o['label']}（几何组 y={o['center'][1]}）")
+
+            # OCR 轨补漏：source 里没归属到标题的组会整组落下（真机实测
+            # 「需要种植牙齿数量」不在标题词表，它的档位一个都点不到）。
+            # 这里按行再补一遍，靠 label / 坐标去重，已点过的不会点第二次。
+            for row in _ocr_option_rows(items):
+                labels = [o["label"] for o in row]
+                if not _under_form_title(row[0]["center"][1], items):
+                    continue      # 页头 tab / 商户卡片，不是表单档位
+                if any(l in used_opt_names for l in labels):
+                    continue      # 这一组已经点过，整行跳过 —— 点第二个会把选择改掉
+                o = row[0]
+                if any(abs(o["center"][0] - x) < 18 and abs(o["center"][1] - y) < 18
+                       for x, y in tapped_pts):
+                    continue
+                quick.tap2(*o["center"])
+                used_opt_names.add(o["label"])
+                tapped_pts.append(o["center"])
+                log(f"  点选选项 {o['label']}（OCR 补漏 y={o['center'][1]}）")
+                time.sleep(0.25)
 
             # 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项。
             # 必须放在收键盘之后：键盘弹出时整页上移 200pt，按坐标点会点到别的地方
@@ -1836,6 +1923,15 @@ def handle_lead():
                         if box2 is not None and not _dot_checked(box2):
                             quick.tap2(*[int(v) for v in box2["center"]])
                             log("  勾选状态点反了，已补点回选中")
+
+            # 本屏还点到新选项 = 表单没走完（下面还有组），先下去把剩下的点掉。
+            # 提交按钮一直吸在屏底，不拦这一下，第一屏就提交了，下面两组永远轮不到。
+            if len(tapped_pts) > taps_before and screen < 2 \
+                    and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
+                log(f"  本屏新增 {len(tapped_pts) - taps_before} 个选择，下滑继续找剩余分组")
+                quick.swipe2(207, 700, 207, 350, 260)
+                time.sleep(LEAD_SCROLL_WAIT)
+                continue
 
             # 提交按钮：source 定位优先；封闭 WebView 按钮 source 抓不到，退回 OCR 文字定位
             # 电话必须是完整号：脱敏的历史号一律不用
@@ -1927,6 +2023,12 @@ def handle_lead():
             if not filled_kinds:
                 log("  没填到任何字段，放弃提交，直接返回")
                 return False
+            if len(tapped_pts) > taps_before and screen < 2 \
+                    and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
+                log(f"  本屏新增 {len(tapped_pts) - taps_before} 个选择，下滑继续找剩余分组")
+                quick.swipe2(207, 700, 207, 350, 260)
+                time.sleep(LEAD_SCROLL_WAIT)
+                continue
             btn = _hit_submit(items)
             if btn:
                 quick.tap2(*[int(v) for v in btn.center])
@@ -1943,6 +2045,25 @@ def handle_lead():
         # 本屏未到底，上滑看下一屏字段与按钮
         quick.swipe2(207, 700, 207, 350, 260)
         time.sleep(LEAD_SCROLL_WAIT)
+    # 三屏走完还没有提交：长表单早被滑过去了，提交按钮在屏外。
+    # 先往上拉回表单顶部再找，否则填得再好也交不出去。
+    for _ in range(3):
+        quick.swipe2(207, 380, 207, 720, 240)
+        time.sleep(0.3)
+    items = shot_items()
+    nodes2 = _xml_nodes()
+    sub2 = _find_submit_node(nodes2) if nodes2 else None
+    if sub2 is not None:
+        quick.tap2(*sub2["center"])
+        log("  已点提交（回顶后 source 定位）")
+        time.sleep(TAP_GAP)
+        return
+    btn2 = _hit_submit(items)
+    if btn2 is not None:
+        quick.tap2(*[int(v) for v in btn2.center])
+        log("  已点提交（回顶后 OCR 定位）")
+        time.sleep(TAP_GAP)
+        return
     log("  表单未找到提交按钮，按兜底返回")
 
 
@@ -3198,7 +3319,10 @@ def identify(page):
         caps["video"] = False         # 会话页没有倒计时，别在这儿等
     elif hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
         caps["consult"] = True
-    if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 2 \
+    # 与 classify 的 aggregate 判定保持一致（>=1）：只有一张卡片的详情入口也是列表页，
+    # 卡在 >=2 会把「点咨询后进的商户列表页」判成无动作，直接白退，
+    # 商户详情页里那张留资表单就永远点不到。
+    if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1 \
             and not caps["form"]:
         caps["list"] = True
     return caps
@@ -3214,6 +3338,20 @@ def do_consult(page):
     if hit(page["items"], _CHAT_WORDS) is not None or _source_hit(page["nodes"], _CHAT_WORDS):
         log("  已在咨询会话页，直接发话术")
         return handle_chat()
+    # 落地页上的转化 CTA 才是进留资表单的门，优先走它；点错了会落到咨询预约列表 / 空页。
+    cta = hit(page["items"], LEAD_CTA)
+    if cta is not None:
+        log(f"  落地页转化入口「{cta.text}」，点它进留资表单")
+        quick.tap2(*[int(v) for v in cta.center])
+        time.sleep(0.9)
+        after = shot_items()
+        k = classify(after, [])
+        if k == "lead":
+            return do_form(None)
+        if k == "chat" or hit(after, _CHAT_WORDS) is not None:
+            return handle_chat()
+        log(f"  转化入口点开后判为 {k}，回到常规咨询路径")
+
     it = hit(page["items"], CONSULT_ONLY)
     if it is None:
         log("  咨询入口：OCR 没找到，不盲点固定坐标")
@@ -3479,8 +3617,12 @@ def run_ad(round_no):
         if caps["consult"] and ad["consult"] < MAX_CONSULT:
             if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
                 ad["consult"] += 1
-                do_consult(page)
-                return_to_chain(ad)
+                if do_consult(page):
+                    return_to_chain(ad)
+                # 咨询没做成：点「在线咨询」常落到商户聚合列表页 / 空页。
+                # 以前无条件退回，等于把这条广告白扔；留在页上重判，
+                # 列表页会走 tap_in_aggregate 进商户详情，那儿才是留资表单的门。
+                continue
             else:
                 log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
                 if not return_to_chain(ad):
