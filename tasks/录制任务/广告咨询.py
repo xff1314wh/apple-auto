@@ -1078,6 +1078,7 @@ def wait_countdown(max_wait=None):
     deadline = time.time() + (max_wait or VIDEO_WAIT_MAX)
     items = shot_items()
     frames = 0
+    src_probes = 0      # /source 一次 10 秒：等待期最多探两次，其余靠 OCR + 顶部条
     while time.time() < deadline:
         if _resume_play(items):
             items = shot_items()
@@ -1090,7 +1091,8 @@ def wait_countdown(max_wait=None):
             # 视频大字压不住它。OCR 读空、source 里却明摆着「6s后可领取575金币」，
             # 那就是还在倒计时 —— 这时候绝不能当成"不是播放页"直接返回，
             # 否则 6 秒没走完就切下一条，这一条白看。
-            cap = _capsule_from_nodes()
+            src_probes += 1
+            cap = _capsule_from_nodes() if src_probes <= 2 else None
             if cap is not None:
                 if not _capsule_pending(cap.get("text")):
                     log("  倒计时已结束（source：%s）" % (cap.get("text") or "")[:16])
@@ -2131,158 +2133,137 @@ def _back_to_ks():
 def close_ad(max_layers=8):
     """退出落地页 / 聊天窗 / 第三方页，退到播放页或任务中心为止。
 
-    不回主屏、不重拉 App（重拉影响账号权重）。三条提速原则：
-      1. 第三方 App 里不在别人家的页面里瞎点——最多给它 3 次机会（容器条 → 两次边缘手势）
-         就回快手，回不来直接认栽；
-      2. 快手内每一步先用 source（约 1.1s）判是否已回到播放页 / 任务中心，命中即返回，
-         不再花 3s 做整帧 OCR；OCR 只在每 3 步复核一次；
-      3. 每种返回手段只试一次，试过就标记，全试完仍没动就放弃。
-         不再按"同一种手段连续两层没进展才换"的老逻辑反复重试——那正是慢的来源。
+    性能约定（实测）：WDA 的 /source 一次要 **10 秒**，而截图 0.2 秒、整帧 OCR 0.7 秒、
+    顶部条局部 OCR 0.4 秒。旧实现在每一层都拉一次 source 找按钮，退 4 层就是 40 秒，
+    这就是整条流程慢的主因。
+
+    所以这里改成「每层只看一帧」：
+      - 是否已回到播放页 / 任务中心：OCR 胶囊 + 顶部条局部 OCR 双重判，不用 source；
+      - 退出手段全部用固定坐标 + 边缘手势，不依赖元素树；
+      - 只有固定坐标全试完还没退出去，才补一次 source 找页面自己的返回/关闭按钮，
+        每条广告最多两次，把 10 秒花在真正卡住的页面上。
 
     :return: True 已回到广告链（播放页 / 任务中心）；False 手段用尽仍未回链。
     """
-    # ---- 一、先把第三方 App 甩掉 ----
-    # 一次到位：回桌面 → 快手切前台。不再先点「返回快手」条和边缘手势硬磨：
-    # 前台不是快手时那条根本不存在，手势在微信里也只会退小程序，实测空耗 20s+。
+    # 一、先把第三方 App 甩掉：回桌面 → 快手切前台，不点对方 App 的任何控件
     if not _back_to_ks():
         log("  第三方 App 切不回来，放弃本次返回")
         return False
 
-    # ---- 二、快手内逐层返回：手段用一次就作废 ----
     tried = set()
+    src_used = 0
     for step in range(max_layers):
-        # 退的过程中又跳去微信 / 浏览器：先切回来，本层不算用掉手段
         if not _back_to_ks():
             return False
-        nodes = _xml_nodes() or []
 
-        # App Store 产品详情 / 截图画廊是系统 sheet，盖在广告落地页上：
-        # 底层 WebView 仍然暴露「已成功领取…」，会被下面的播放页判定误认为已回到播放页
-        # 直接 return，页面就卡在画廊退不出去。所以这一层必须最先判、最先退，
-        # 规则只有一条——OCR 找到「完成」点掉，不做关闭/返回/手势。
-        _is_gallery = _appstore_nodes(nodes)
-        _g_shot = None
-        if not _is_gallery:
-            # source 认不出时用 OCR 兜底。只有页面疑似带「完成」按钮才取帧，
-            # 免得每层都白花一次 3 秒的整帧识别。
-            _maybe = (not nodes) or any((n["name"] or "").strip() == "完成" for n in nodes)
-            if _maybe:
-                _g_shot = shot_items()
-                _is_gallery = _looks_appstore(_g_shot)
-        if _is_gallery:
-            if not close_appstore(_g_shot, nodes):
+        items = shot_items()
+        if not items:
+            time.sleep(POLL_GAP)
+
+        # 系统画廊 / App Store 产品页：只认「完成」，OCR 就够判
+        if _looks_appstore(items):
+            if not close_appstore(items, None):
                 return False
             continue
 
+        # 一帧就能认的终止条件
+        if _on_player(items) or _on_center(items):
+            log("  已在播放页 / 任务中心，停止继续返回")
+            return True
+
+        # 胶囊被视频大字压住时整帧读不到，裁顶部条单独认一次（0.4 秒，不是 source 的 10 秒）
+        zone = _capsule_zone_text()
+        if _is_capsule_text(zone):
+            log(f"  顶部胶囊在（{zone[:16]}）→ 已在播放页，停止继续返回")
+            return True
+
+        # 结算态广告页：胶囊已经是「已成功领取」，或已弹「再看1个」。
+        # 这也是广告链上的页，继续退就掉到任务中心，倒计时白看。
+        if hit(items, ["已成功领取", "再看1个", "领取奖励"]) is not None:
+            log("  页面是结算态广告页，停止继续返回")
+            return True
+
+        # 挽留卡 / 二次确认：先点「忍痛离开 / 确定放弃」这类明确文字，交给 GUARD 兜底其余
+        leave = hit(items, ["忍痛离开", "确定放弃", "仍然离开", "确定离开"])
+        if leave is not None:
+            quick.tap2(*[int(v) for v in leave.center])
+            log(f"  点「{leave.text[:8]}」继续退出")
+            time.sleep(0.25)
+            continue
+        GUARD.check_and_handle(items)
+
+        # 固定坐标手段，每种只用一次（不依赖元素树）
+        acts = [("h5x", C_H5_CLOSE, "固定坐标 H5 容器 × 关闭整页"),
+                ("corner", C_BACK, "固定坐标左上箭头"),
+                ("g448", None, "边缘右滑返回"),
+                ("capsule", C_CAPSULE_X, "固定坐标胶囊 ×")]
+        pending = [a for a in acts if a[0] not in tried]
+        if pending:
+            key, ctr, label = pending[0]
+            tried.add(key)
+            if key == "g448":
+                quick.go_back(448)
+            else:
+                quick.tap2(*ctr)
+            log("  " + label)
+            time.sleep(0.25)
+            continue
+
+        # 固定坐标全试完仍没退出去：才拉 source 找页面自己的按钮（每条最多两次）
+        if src_used >= 2:
+            log("  返回手段全部试完，页面仍没动，停止空点")
+            return False
+        src_used += 1
+        nodes = _xml_nodes() or []
         blob = " ".join(str(n["name"] or "") for n in nodes)
-        # 直播间底部也有「说点什么…」输入框，会被下面那条词表误命中、当成"已经回到播放页"
-        # 直接返回 True，结果一次返回都不点就被放过——这是直播页一直退不掉的真正原因。
-        # source 里有 name='退出直播' 就是还在直播间，必须继续退。
-        _in_live = "退出直播" in blob
-        if not _in_live and any(k in blob for k in _PLAYER_SRC_WORDS) \
+        if "退出直播" not in blob and any(k in blob for k in _PLAYER_SRC_WORDS) \
                 and not any(k in blob for k in _CHAT_WORDS):
             return True
         if "领福利" in blob and "看广告得金币" in blob:
             return True
-        # 顶部挂胶囊就是播放页——这条不看文字，页面结构本身就能判，source 里词表
-        # 一个都不命中（封闭 WebView / 白屏）时它照样管用。
-        # 这里必须挡，否则已经退到播放页还会接着点下一层，一路退过头到任务中心甚至退出信息流。
         if _capsule_from_nodes(nodes) is not None:
-            # 规则说明层盖在播放页上时，顶部胶囊还在底下，会被当"已回到播放页"
-            # 直接 return，于是上滑切不走、也退不掉，整轮卡死。先关规则层。
             if "规则说明" in blob:
                 close_rules(shot_items())
                 continue
             log("  顶部胶囊在 → 已在播放页，停止继续返回")
             return True
-
-        # 挽留卡（「继续浏览」）挡在中间时，先按「仍然离开」把退出继续下去
         if _source_hit(nodes, ["继续浏览"]) and _dismiss_leave_dialog(nodes):
             continue
-        # 「真的舍得离开吗」二次确认同样会盖住整屏，先按「忍痛离开」
         if _confirm_quit_by_nodes(nodes):
             continue
 
-        # 导航栏真值按钮：只认可访问性名字，不做"位置猜一个"的兜底（那会把页面图标当按钮）
         navs = [n for n in nodes
                 if n["type"] == "XCUIElementTypeButton" and n["center"][1] <= 110
                 and not any(w in (n["name"] or "") for w in _AD_ICON_WORDS)]
         names = [(n, (n["name"] or "").lower()) for n in navs]
+        done_ctr = next((n["center"] for n, low in names if "完成" in low), None)
         cls_ctr = next((n["center"] for n, low in names
                         if any(w in low for w in ("close", "dismiss", "×", "关闭"))), None)
         bck_ctr = next((n["center"] for n, low in names
                         if any(w in low for w in ("back", "返回"))), None)
-        # App Store / 截图画廊这类系统页，右上原生 Button「完成」即退出
-        done_ctr = next((n["center"] for n, low in names if "完成" in low), None)
-        # iOS 导航栏最左那个按钮就是返回箭头（实测坐标 (31,70)，名字常常为空）；
-        # 只接受 x<=60 的，右边那些 380 附近的都是页面自己的图标，点了没用还会点乱
         if bck_ctr is None:
+            # iOS 导航栏最左那个按钮就是返回箭头（实测 (31,70)，名字常为空）；
+            # 只接受 x<=60，右边 380 附近都是页面自己的图标
             bck_ctr = next((n["center"] for n in navs if n["center"][0] <= 60), None)
 
-        # source 拿不到（白屏 / 封闭 WebView）就每步都用 OCR 复核；
-        # source 能拿到时 5 步才复核一次，正常页面靠 source 就够判了
-        if not nodes or step % 5 == 4:
-            items = shot_items()
-            if _on_player(items) or _on_center(items):
-                return True
-            GUARD.check_and_handle(items)
+        for _k, ctr in (("系统画廊「完成」", done_ctr),
+                        ("source 关闭按钮", cls_ctr),
+                        ("source 返回箭头", bck_ctr)):
+            if ctr:
+                quick.tap2(*[int(v) for v in ctr])
+                log(f"  {_k} {tuple(int(v) for v in ctr)}")
+                time.sleep(0.25)
+                break
         else:
-            items = []
-
-        bar = next((it for it in items
-                    if "快手极速版" in (it.text or "") and it.center[1] < 120), None)
-        bar_ctr = (max(24, int(bar.box[0][0] + 22)), int(bar.center[1])) if bar else None
-
-        acts = []
-        if done_ctr:
-            acts.append(("done", done_ctr, "系统画廊「完成」退出"))
-        if cls_ctr:
-            acts.append(("close", cls_ctr, "source 关闭按钮退出"))
-        if bck_ctr:
-            acts.append(("back", bck_ctr, "source 返回箭头退出"))
-        if bar_ctr:
-            acts.append(("bar", bar_ctr, "容器返回退出（导航条左箭头）"))
-        # 边缘手势只留一次：iOS 的返回手势只认"从最左边缘起手"，y 起点不影响结果，
-        # 同一个页面连做两次只是白等两个手势往返（实测空耗 2s/层）
-        acts += [("h5x", C_H5_CLOSE, "固定坐标 H5 容器 × 关闭整页"),
-                 ("corner", C_BACK, "固定坐标左上箭头"),
-                 ("g448", None, "边缘右滑返回"),
-                 ("capsule", C_CAPSULE_X, "固定坐标胶囊 ×")]
-        pending = [(k, c, t) for k, c, t in acts if k not in tried]
-
-        if not pending:
-            # 只剩最后一招：点 WebView 里的返回 / 关闭文字
-            if "ocr" in tried:
-                log("  返回手段全部试完，页面仍没动，停止空点")
-                return False
-            tried.add("ocr")
-            items = shot_items()
-            btn = hit(items, ["返回", "关闭", "完成", "跳过"])
+            btn = hit(shot_items(), ["返回", "关闭", "完成", "跳过"])
             if btn is None:
                 log("  WebView 也没有返回文字按钮，停止空点")
                 return False
             quick.tap2(*[int(v) for v in btn.center])
             log("  点 WebView 返回/关闭文字按钮")
             time.sleep(0.25)
-            GUARD.check_and_handle(items)
-            continue
 
-        key, ctr, label = pending[0]
-        tried.add(key)
-        if key == "g448":
-            quick.go_back(448)
-            log("  " + label)
-        else:
-            quick.tap2(*ctr)
-            log(f"  {label} {tuple(int(v) for v in ctr)}")
-        time.sleep(0.25)
-
-    # 层数用尽：先用 source 判，判不出来再做整帧 OCR
-    nodes = _xml_nodes() or []
-    blob = " ".join(str(n["name"] or "") for n in nodes)
-    if (any(k in blob for k in _PLAYER_SRC_WORDS) and not any(k in blob for k in _CHAT_WORDS)) \
-            or ("领福利" in blob and "看广告得金币" in blob):
-        return True
+    # 层数用尽：最后只看一帧
     items = shot_items()
     return _on_player(items) or _on_center(items)
 
@@ -2733,7 +2714,9 @@ def ensure_chain():
         items = shot_items()
     if _on_center(items):
         handle_center()
-    elif _on_player(items):
+    elif _on_player(items) or _is_capsule_text(_capsule_zone_text()):
+        # 结算态 / 大字压住时整帧 OCR 读不到胶囊，补一次顶部条（0.4 秒），
+        # 不补就会白跑一轮 close_ad（实测 4~6 秒）
         return
     else:
         close_ad()
@@ -2901,8 +2884,11 @@ MAX_CONSULT = 1          # 每条广告最多点开几次咨询
 MAX_FORM = 1             # 每条广告最多填几次表单
 
 
-def observe():
+def observe(need_nodes=False):
     """一次抓齐判定所需的一切，返回 page 字典。
+
+    need_nodes=False（默认）只截一帧做 OCR：一帧 0.7 秒，而 source 一次 10 秒，
+    日常判定靠 OCR 足够；只有要填表 / 要精判落地页时才传 True 取元素树。
 
     platform 在这里一次算清，后面不再各问一遍"前台是谁"：
       ks       = 本轮目标 App
@@ -2911,7 +2897,8 @@ def observe():
     取不到 bundle 时按 ks 处理：宁可少切一次前台，也不在自家 App 里瞎 activate。
     """
     items = shot_items()
-    nodes = _xml_nodes() or []
+    # source 一次 10 秒，默认不拉：只有调用方明确要看结构（填表 / 精判落地页）才取
+    nodes = (_xml_nodes() or []) if need_nodes else []
     cur = quick.active_bundle()
     if not cur or cur == TASK_BUNDLE:
         platform = "ks"
@@ -2980,6 +2967,12 @@ def identify(page):
     elif _on_player(items):
         caps["video"] = True
 
+    if not caps["video"]:
+        # 整帧 OCR 常把胶囊和视频大字合并吞掉，裁顶部条单独认一次（0.4 秒）。
+        # 「已成功领取」也算在这条广告上，否则结算页会被判成 unknown 空转。
+        if _is_capsule_text(_capsule_zone_text()):
+            caps["video"] = True
+
     # 能力层：与 video 共存
     has_tf = any(n["type"] == "XCUIElementTypeTextField" for n in nodes)
     if _is_lead_form(nodes, items) or \
@@ -3011,22 +3004,28 @@ def do_consult(page):
         log("  咨询入口：OCR 没找到，不盲点固定坐标")
         return False
     quick.tap2(*[int(v) for v in it.center])
-    time.sleep(POST_OPEN)
+    time.sleep(0.6)          # H5 落地页起稳要 0.5 秒以上，0.15 秒判出来就是 unknown
     after = shot_items()
     # 首点常只展开卡片，二次点才真跳；已经在会话里就别再点
     if hit(after, _CHAT_WORDS) is None:
         btn = hit(after, CONSULT_ONLY)
         if btn is not None:
             quick.tap2(*[int(v) for v in btn.center])
-            time.sleep(POST_OPEN)
+            time.sleep(0.6)
             after = shot_items()
-    nodes = _xml_nodes()
-    if hit(after, _CHAT_WORDS) is not None or _source_hit(nodes, _CHAT_WORDS):
+    # 会话页判定只走 OCR：为一帧判定付 10 秒的 source 不值得，
+    # 会话页顶部本来就有「你已进入服务咨询会话」这行字
+    if hit(after, _CHAT_WORDS) is not None:
         return handle_chat()
-    k = classify(after, nodes)
+    k = classify(after, [])
+    if k == "unknown":
+        # 页面还在加载 / 刚换页那一帧常是白屏，再抓一次，别急着判失败退回去
+        time.sleep(0.6)
+        after = shot_items()
+        k = classify(after, [])
     log(f"  点开后判为 {k}")
     if k == "lead":
-        return do_form(observe())
+        return do_form(None)
     if k == "chat":
         return handle_chat()
     return False
@@ -3035,7 +3034,11 @@ def do_consult(page):
 def do_form(page):
     """留资表单：字段语义分类后逐块填，提交到即退。"""
     log("  留资表单：按字段语义填")
-    return handle_lead()
+    t = time.time()
+    ok = handle_lead()
+    ok = True if ok is None else ok
+    log(f"  表单动作耗时 {time.time() - t:.1f}s（{'成功' if ok else '失败'}）")
+    return ok
 
 
 def do_browse(page, swipes=None):
@@ -3080,7 +3083,10 @@ def return_to_chain(ad=None):
     退出函数只管退；点不点咨询由 run_ad 按 ad 里的进度决定，
     不再像之前那样把业务动作塞进 close_ad。
     """
-    if not close_ad():
+    t = time.time()
+    ok = close_ad()
+    log(f"  退回耗时 {time.time() - t:.1f}s")
+    if not ok:
         return False
     after = shot_items()
     if _on_center(after):
@@ -3109,6 +3115,8 @@ def run_ad(round_no):
           "waited": False, "claimed": False}
     unknown_hits = 0
     last_key, repeat = None, 0
+    src_fill = 0        # 本广告已补拉 source 的次数（一次 10 秒，最多两次）
+    t_step = time.time()
 
     def left():
         return AD_BUDGET - (time.time() - t0)
@@ -3141,6 +3149,20 @@ def run_ad(round_no):
 
         caps = identify(page)
 
+        # 落地页候选（有咨询 / 详情 / 表单入口）值得花一次 source：留资表单必须靠
+        # 结构识别，这是重点路径，不能为省 10 秒漏掉一条；认不出的页面也补一次精判。
+        # 每条广告最多补两次，播放页（只有 video）不补。
+        _todo = ((caps["form"] and ad["form"] < MAX_FORM)
+                 or (caps["consult"] and ad["consult"] < MAX_CONSULT)
+                 or caps["list"]
+                 or not (caps["center"] or caps["video"] or caps["blocked"]
+                         or caps["consult"] or caps["form"] or caps["list"]))
+        if not page["nodes"] and _todo and src_fill < 2:
+            src_fill += 1
+            log("  补一次 source 精判")
+            page = observe(need_nodes=True)
+            caps = identify(page)
+
         # 同一组能力连续 3 次没变 = 动作没生效（弹窗关不掉 / 返回点不动），
         # 再试只是白烧预算，直接收工去下一条
         _key = (caps["center"], caps["video"], caps["consult"],
@@ -3154,7 +3176,9 @@ def run_ad(round_no):
         else:
             last_key, repeat = _key, 0
 
-        log(f"  [第{step + 1}步 剩{left():.0f}s] center={int(caps['center'])} "
+        _dt = time.time() - t_step
+        t_step = time.time()
+        log(f"  [第{step + 1}步 剩{left():.0f}s 上步{_dt:.1f}s] center={int(caps['center'])} "
             f"video={int(caps['video'])} consult={int(caps['consult'])} "
             f"form={int(caps['form'])} list={int(caps['list'])} "
             f"blocked={caps['blocked'] or '-'}")
@@ -3214,6 +3238,12 @@ def run_ad(round_no):
                 claim_extra_coin(page["items"])
             do_claim(page)
             ad["claimed"] = True
+            after = shot_items()
+            if hit(after, ["已成功领取", "再看1个"]) is not None:
+                log("  还在已结算页，没切到下一条，退回链上重试")
+                return_to_chain(ad)
+                return
+            log(f"--- 第 {round_no} 轮结束 ---")
             return
 
         if caps["list"]:
@@ -3224,6 +3254,14 @@ def run_ad(round_no):
                 return
             if not tap_in_aggregate(page["items"]):
                 do_browse(page, 1)
+            continue
+
+        # 转化已经做完，页面上只剩残留的咨询 / 表单入口：不要浏览 ——
+        # 上下滑会把已经回到的播放页滑走，这条广告就白看了。直接回链等倒计时。
+        if caps["consult"] or caps["form"]:
+            log("  转化已做过，剩余入口忽略，直接回链")
+            if not return_to_chain(ad):
+                return
             continue
 
         unknown_hits += 1
@@ -3238,6 +3276,7 @@ def run_ad(round_no):
 
     log(f"  步数用完（{MAX_STEPS} 步 / 剩{left():.0f}s），本轮收工")
     return_to_chain(ad)
+    log(f"--- 第 {round_no} 轮结束 ---")
 
 
 def _run_once_legacy(round_no):
