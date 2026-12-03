@@ -1042,6 +1042,35 @@ def _resume_play(items=None):
     return True
 
 
+def _hold_seconds(items):
+    """「再看11秒可得508金币」挽留弹窗里的剩余秒数；没有这个弹窗返回 None。
+
+    倒计时没走完就点胶囊 ×，快手会把这个弹窗甩出来。它不是失败，是一句
+    "还差 11 秒"——读出来，等够再点，这条就还能领到，不用白扔掉整轮。
+    """
+    for it in items:
+        t = (it.text or "").replace(" ", "")
+        m = (re.search(r"再看(\d+)秒", t)
+             or re.search(r"(\d+)秒后可得", t)
+             or re.search(r"(\d+)s后", t))
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _resume_hold(items):
+    """点「继续观看」关掉挽留弹窗，把剩下的秒数等完，返回剩余秒数。"""
+    sec = _hold_seconds(items)
+    btn = hit(items, ["继续观看", "继续播放", "继续看"])
+    if btn is None:
+        return sec
+    quick.tap2(*[int(v) for v in btn.center])
+    wait = min((sec if sec is not None else 5) + 2, 40)
+    log(f"  胶囊点早了，弹「再看{sec}秒」：点继续观看，等 {wait} 秒再领")
+    time.sleep(wait)
+    return sec
+
+
 def _countdown_done(items):
     """倒计时是否结束：顶部胶囊变「已成功领取」。
 
@@ -2811,6 +2840,15 @@ def next_ad():
             # 结算态胶囊点 × 会弹「再看1个」浮层。这里绝不能点它的 ×：× 会把浮层和广告
             # 一起关掉、直接掉回任务中心，链就断在这。点「领取奖励」领完这条再看下一条。
             after = shot_items()
+            if _hold_seconds(after) is not None:
+                _resume_hold(after)
+                after = shot_items()
+                cap2 = _capsule_item(after)
+                if cap2 is not None:
+                    cx2, cy2 = _capsule_close_pos(cap2)
+                    quick.tap2(int(cx2), int(cy2))
+                    time.sleep(POST_OPEN + 0.5)
+                    after = shot_items()
             if hit(after, WATCH_PROMO_WORDS) is not None:
                 log(f"  弹出「再看1个」浮层，点「领取奖励」接下一 {C_WATCH_PROMO_REWARD}")
                 quick.tap2(*C_WATCH_PROMO_REWARD)
@@ -2828,6 +2866,21 @@ def next_ad():
     time.sleep(POST_OPEN)
     items = shot_items()
     GUARD.check_and_handle(items)
+
+    # 点早了：弹「再看Ns可得N金币」。别当失败丢掉整轮，等够秒数再点一次胶囊
+    for _ in range(2):
+        if _hold_seconds(items) is None:
+            break
+        _resume_hold(items)
+        items = shot_items()
+        cap = _capsule_item(items)
+        if cap is None:
+            break
+        cx, cy = _capsule_close_pos(cap)
+        quick.tap2(int(cx), int(cy))
+        time.sleep(POST_OPEN)
+        items = shot_items()
+
     btn = hit(items, ["领取奖励"])
     if btn is not None:
         quick.tap2(int(btn.center[0]), int(btn.center[1]))
@@ -3270,6 +3323,9 @@ def run_ad(round_no):
             acted = True
         if _resume_play(page["items"]):
             acted = True
+            if _hold_seconds(page["items"]) is not None:
+                # 「再看Ns」挽留弹窗：说明倒计时压根没走完，之前的"等过了"作废
+                ad["waited"] = False
         if open_popup_main(page["items"]):
             acted = True
         GUARD.check_and_handle(page["items"])
@@ -3384,6 +3440,11 @@ def run_ad(round_no):
             do_claim(page)
             ad["claimed"] = True
             after = shot_items()
+            if _hold_seconds(after) is not None:
+                log("  倒计时还没走完，等够秒数再领，不结束本轮")
+                _resume_hold(after)
+                ad["waited"] = False
+                continue
             if _promo_open(after):
                 log("  点完胶囊弹「再看1个」浮层，点领取奖励接下一集")
                 do_promo({"items": after, "nodes": []})
