@@ -335,6 +335,9 @@ class RecorderApp:
         while not self.stop_flag:
             try:
                 if conn is None:
+                    # 推流帧率先拉到 30：WDA 默认 10fps，画面比手上慢半拍
+                    quick.ensure_session()
+                    quick.tune_stream()
                     if not quick.ensure_mjpeg_forward(self.mjpeg_port, quick.UDID):
                         time.sleep(0.5)
                         continue
