@@ -342,6 +342,92 @@ class FrameHub:
             time.sleep(max(0.0, 0.35 - (time.time() - t0)))
 
 
+class InjectChannel:
+    """全局唯一的手势/输入通道：所有预览窗口共用一条队列、一个输入框锚点。
+
+    之前每个 PhonePreview 各自一条队列和注入线程，开放大窗就变成两条并发注入
+    互相打断；窗口一关，队列里没发完的操作直接丢，看起来就是「操作被清掉了」。
+    """
+
+    _inst = None
+    _cls_lock = threading.Lock()
+
+    @classmethod
+    def get(cls):
+        with cls._cls_lock:
+            if cls._inst is None:
+                cls._inst = cls()
+            return cls._inst
+
+    def __init__(self):
+        self.q = queue.Queue()
+        self.last_tap = None
+        self.listeners = []
+        self.stop = False
+        self._bundle_ts = 0.0
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def put(self, kind, *args):
+        if kind in ("tap", "hold") and len(args) >= 2:
+            self.last_tap = (args[0], args[1])
+        self.q.put((kind, args))
+
+    def pending(self):
+        return self.q.qsize()
+
+    def add_listener(self, fn):
+        if fn not in self.listeners:
+            self.listeners.append(fn)
+
+    def remove_listener(self, fn):
+        try:
+            self.listeners.remove(fn)
+        except ValueError:
+            pass
+
+    def _sync_bundle(self):
+        """每 5 秒跟一次当前前台 App，出错恢复才不会被拉回快手。"""
+        if time.time() - self._bundle_ts < 5:
+            return
+        try:
+            quick.set_target_bundle(quick.active_bundle())
+        except Exception:
+            pass
+        self._bundle_ts = time.time()
+
+    def _loop(self):
+        while not self.stop:
+            try:
+                kind, args = self.q.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            self._sync_bundle()
+            ok, msg = True, ""
+            t = time.time()
+            try:
+                if kind == "tap":
+                    quick.tap2(*args)
+                elif kind == "hold":
+                    quick.long_press(*args)
+                elif kind == "swipe":
+                    quick.swipe2(*args)
+                elif kind == "text":
+                    n, tot = quick.type_chars(args[0], box_xy=self.last_tap,
+                                              pre_gap=0.30, post_gap=0.65,
+                                              auto_focus=True)
+                    if n < tot:
+                        ok, msg = False, "%d/%d 个字符没进" % (tot - n, tot)
+                    else:
+                        msg = "锚点已找到" if self.last_tap else ""
+            except Exception as e:
+                ok, msg = False, "%s: %s" % (type(e).__name__, e)
+            for fn in list(self.listeners):
+                try:
+                    fn(kind, ok, msg, time.time() - t)
+                except Exception:
+                    pass
+
+
 class PhonePreview(ttk.Frame):
     """手机 MJPEG 实时画面预览（只读，不注入操作）。三段管线：读流 → 解码缩放 → 贴图。"""
 
@@ -389,10 +475,10 @@ class PhonePreview(ttk.Frame):
         # 注入走 GUI 进程的 quick 身份（默认那台 8100）；别的设备只给只读预览，避免打错机
         self.logical = (PHONE_W, PHONE_H)
         self.can_ctl = int(self.wda_port or 0) == 8100
-        self.inject_q = queue.Queue()
+        self.ch = InjectChannel.get()
+        self.ch.add_listener(self._act_async)
         self._press = None
         self._dragging = False
-        self._last_tap = None
         self.act = ttk.Label(self, text="点画面即可操作" if self.can_ctl else "只读预览（仅设备 1 可操作）",
                              foreground="#666", font=("Microsoft YaHei UI", 8), wraplength=view_w)
         self.act.pack(anchor="w", pady=(3, 0))
@@ -406,8 +492,6 @@ class PhonePreview(ttk.Frame):
             self.text_in.pack(fill="x", pady=(3, 0))
             self.text_in.bind("<Return>", lambda _e: self._send_text())
         threading.Thread(target=self._frame_worker, daemon=True).start()
-        if self.can_ctl:
-            threading.Thread(target=self._inject_worker, daemon=True).start()
         self.after(self.FRAME_MS, self._tick)
 
     def _frame_worker(self):
@@ -499,9 +583,7 @@ class PhonePreview(ttk.Frame):
             self._send("tap", p0[0], p0[1])
 
     def _send(self, kind, *args):
-        if kind in ("tap", "hold"):
-            self._last_tap = (args[0], args[1])      # 输入时的重戳锚点
-        self.inject_q.put((kind, args))
+        self.ch.put(kind, *args)                     # 走全局通道，锚点也共享
 
     def _send_text(self):
         if not self.text_in:
@@ -512,41 +594,18 @@ class PhonePreview(ttk.Frame):
         self.text_in.delete(0, "end")
         self._send("text", s)
 
-    def _inject_worker(self):
-        # 手动遥控的是当前前台 App，出错恢复也必须拉回它，否则会被设成快手极速版
+    def _act_async(self, kind, ok, msg, dt):
+        """通道线程回调 → 转回 Tk 主线程改界面。"""
         try:
-            quick.set_target_bundle(quick.active_bundle())
+            self.after(0, self._show_act, kind, ok, msg, dt)
         except Exception:
             pass
-        while not self.stop_flag:
-            try:
-                kind, args = self.inject_q.get(timeout=0.3)
-            except queue.Empty:
-                continue
-            ok, msg = True, ""
-            t = time.time()
-            try:
-                if kind == "tap":
-                    quick.tap2(*args)
-                elif kind == "hold":
-                    quick.long_press(*args)
-                elif kind == "swipe":
-                    quick.swipe2(*args)
-                elif kind == "text":
-                    # 自绘输入框（支付宝等）只认单字符，且每字前要重戳一次输入框
-                    n, tot = quick.type_chars(args[0], box_xy=self._last_tap,
-                                              pre_gap=0.30, post_gap=0.65,
-                                              auto_focus=True)
-                    if n < tot:
-                        ok, msg = False, "%d/%d 个字符没进" % (tot - n, tot)
-                    elif self._last_tap is None:
-                        msg = "没点过输入框，可能漏字"
-            except Exception as e:
-                ok, msg = False, "%s: %s" % (type(e).__name__, e)
-            self.after(0, self._show_act, kind, ok, msg, time.time() - t)
 
     def _show_act(self, kind, ok, msg, dt):
         name = {"tap": "点击", "hold": "长按", "swipe": "滑动", "text": "输入"}.get(kind, kind)
+        pend = self.ch.pending()
+        if pend:
+            msg = (msg + " " if msg else "") + "待发%d" % pend
         if ok:
             self.act.configure(text="✓ %s %.2fs%s" % (name, dt, ("（%s）" % msg) if msg else ""),
                                foreground="#0a7a52")
@@ -578,6 +637,10 @@ class PhonePreview(ttk.Frame):
 
     def close(self):
         self.stop_flag = True
+        try:
+            self.ch.remove_listener(self._act_async)
+        except Exception:
+            pass
         if self._zoom_win is not None:
             try:
                 self._zoom_win.destroy()
