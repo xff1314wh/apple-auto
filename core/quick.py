@@ -246,13 +246,14 @@ def type_chars(text, box_xy=None, pre_gap=0.30, post_gap=0.45):
     ok = 0
     for ch in text:
         if box_xy:
-            tap(box_xy[0], box_xy[1])
+            tap2(box_xy[0], box_xy[1])
             time.sleep(pre_gap)
         r = keys(ch)
         if not r.get("error"):
             ok += 1
         time.sleep(post_gap)
     return ok, len(text)
+
 
 def keyboard_shown():
     """系统键盘当前是否弹着。"""

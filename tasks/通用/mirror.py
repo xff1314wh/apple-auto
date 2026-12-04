@@ -752,16 +752,10 @@ class RecorderApp:
                     ok = not (isinstance(r, dict) and r.get("error"))
                     err = str(r)[:100] if not ok else ""
                 elif kind == "text":
-                    # 键盘没弹起时先自己去点输入框；还起不来就明确报错，别静默丢字
-                    if not quick.keyboard_shown():
-                        quick.focus_input()
-                        if quick.wait_keyboard(1.5):
-                            r = quick.keys(args[0])
-                        else:
-                            r = None
-                            ok, err = False, "键盘没弹起，文字没发出去（先手动点一下手机上的输入框）"
-                    else:
-                        r = quick.keys(args[0])
+                    # 自绘输入框（支付宝密码框）keyboard_shown 恒为 False，
+                    # 且整串 typeText 会被吞，只能逐字符发。
+                    _n, _tot = quick.type_chars(args[0], pre_gap=0.0, post_gap=0.15)
+                    r = {} if _n == _tot else {"error": "%d/%d 个字符没发出去" % (_tot - _n, _tot)}
                     if r is not None:
                         ok = not (isinstance(r, dict) and r.get("error"))
                         err = str(r)[:100] if not ok else ""

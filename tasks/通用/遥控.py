@@ -366,6 +366,8 @@ class RemoteApp:
 
     # ---------------- 下发 ----------------
     def _send(self, kind, *args):
+        if kind in ("tap", "hold") and len(args) >= 2:
+            self._last_tap = (args[0], args[1])   # 当作输入框锚点
         self.inject_q.put((kind, args))          # 不丢、不合并
         self.q_lb.configure(text=f"待发 {self.inject_q.qsize()}")
         if kind == "tap":
@@ -405,11 +407,13 @@ class RemoteApp:
             self.root.after(0, self._show_result, kind, ok, err, dt)
 
     def _type_text(self, s):
-        if not quick.keyboard_shown():
-            quick.focus_input()
-            if not quick.wait_keyboard(1.5):
-                return {"skipped": "键盘没弹起，先点一下手机上的输入框"}
-        return quick.keys(s)
+        # 自绘输入框（如支付宝密码框）的 keyboard_shown 恒为 False，不能拿它当前置条件；
+        # 整串 typeText 会被吞，连续快发也会丢字，必须每字前重一下输入框再发 1 个字符。
+        box = getattr(self, "_last_tap", None)
+        n, total = quick.type_chars(s, box_xy=box, pre_gap=0.30, post_gap=0.65)
+        if n < total:
+            return {"error": "%d/%d 个字符没发出去" % (total - n, total)}
+        return {"sent": total, "anchor": bool(box)}
 
     def _show_result(self, kind, ok, err, dt):
         self.q_lb.configure(text=f"待发 {self.inject_q.qsize()}")
