@@ -236,7 +236,8 @@ class PhonePreview(ttk.Frame):
 
     FRAME_MS = 40
 
-    def __init__(self, master, view_w=180, port=None, udid=None, wda_port=None):
+    def __init__(self, master, view_w=180, port=None, udid=None, wda_port=None,
+                 zoomable=True):
         super().__init__(master)
         self.view_w = view_w
         # 每个设备一条独立的 MJPEG 端口，切成哪台就预览哪台
@@ -258,7 +259,14 @@ class PhonePreview(ttk.Frame):
         self.grabbed = self.used = self.shown = 0
         self.fps_t = time.time()
 
-        ttk.Label(self, text="手机画面", font=("Microsoft YaHei UI", 9, "bold")).pack(anchor="w")
+        head = ttk.Frame(self)
+        head.pack(fill="x")
+        ttk.Label(head, text="手机画面",
+                  font=("Microsoft YaHei UI", 9, "bold")).pack(side="left")
+        self._zoom_win = None
+        if zoomable:
+            ttk.Button(head, text="放大", width=5,
+                       command=self._zoom).pack(side="right")
         self.canvas = tk.Canvas(self, width=self.view_w, height=self.view_h, bg="#111",
                                 highlightthickness=1, highlightbackground="#666")
         self.canvas.pack()
@@ -518,8 +526,37 @@ class PhonePreview(ttk.Frame):
         else:
             self.act.configure(text="✗ %s：%s" % (name, msg[:40]), foreground="#c0392b")
 
+    # ---------------- 放大窗 ----------------
+    def _zoom(self):
+        if self._zoom_win is not None and self._zoom_win.winfo_exists():
+            self._zoom_win.lift()
+            self._zoom_win.focus_force()
+            return
+        win = tk.Toplevel(self)
+        win.title("手机画面（放大）")
+        win.geometry("+240+60")
+        big = PhonePreview(win, view_w=360, port=self.port, udid=self.udid,
+                           wda_port=self.wda_port, zoomable=False)
+        big.pack(fill="both", expand=True)
+
+        def _close():
+            try:
+                big.close()
+            finally:
+                win.destroy()
+                self._zoom_win = None
+
+        win.protocol("WM_DELETE_WINDOW", _close)
+        self._zoom_win = win
+
     def close(self):
         self.stop_flag = True
+        if self._zoom_win is not None:
+            try:
+                self._zoom_win.destroy()
+            except Exception:
+                pass
+            self._zoom_win = None
         with self.lock:
             self.raw = None
             self.pil = None
