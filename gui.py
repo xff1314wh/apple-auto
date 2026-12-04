@@ -231,6 +231,117 @@ class Runner:
                 pass
 
 
+class FrameHub:
+    """同一路 MJPEG 只连一次，多个预览窗口共享最新帧。
+
+    WDA 的 mjpeg server 只接受一个客户端（第二个连接直接被拒），
+    所以主窗和放大窗必须共用同一份流，否则放大窗只能退到 2fps 截图轮询。
+    """
+
+    _inst = {}
+    _cls_lock = threading.Lock()
+
+    @classmethod
+    def get(cls, port, udid, wda_port=0):
+        key = (int(port), udid or "")
+        with cls._cls_lock:
+            hub = cls._inst.get(key)
+            if hub is None:
+                hub = cls._inst[key] = cls(port, udid, wda_port)
+            return hub
+
+    def __init__(self, port, udid, wda_port=0):
+        self.port = int(port)
+        self.udid = udid
+        self.wda_port = int(wda_port or 0)
+        self.raw = None
+        self.seq = 0
+        self.frames = 0
+        self.lock = threading.Lock()
+        self.stop = False
+        self._fwd_spawns = 0
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def latest(self, since):
+        """返回 (jpeg, seq)；没有新帧时 jpeg 为 None。"""
+        with self.lock:
+            if self.seq != since and self.raw:
+                return self.raw, self.seq
+        return None, since
+
+    def _set(self, data):
+        with self.lock:
+            self.raw = data
+            self.seq += 1
+            self.frames += 1
+
+    def _loop(self):
+        conn = resp = None
+        buf = b""
+        boundary = MJPEG_BOUNDARY
+        fails = 0
+        while not self.stop:
+            try:
+                if conn is None:
+                    if self.port == int(quick.MJPEG_PORT):
+                        quick.ensure_session()
+                        quick.tune_stream()
+                    if not quick.ensure_mjpeg_forward(
+                            self.port, self.udid, spawn=self._fwd_spawns < 2):
+                        if self._fwd_spawns < 2:
+                            self._fwd_spawns += 1
+                        time.sleep(0.6)
+                        continue
+                    conn = http.client.HTTPConnection(MJPEG_HOST, self.port, timeout=10)
+                    conn.request("GET", "/")
+                    resp = conn.getresponse()
+                    if resp.status != 200:
+                        resp.read()
+                        conn.close()
+                        conn = None
+                        time.sleep(0.5)
+                        continue
+                    boundary = _parse_boundary(resp.headers.get("Content-Type", "")) or MJPEG_BOUNDARY
+                    buf = b""
+                chunk = resp.read(65536)
+                if not chunk:
+                    raise EOFError("stream closed")
+                buf += chunk
+                jpeg, buf = _pop_jpeg_frame(buf, boundary)
+                if jpeg is None or not jpeg.startswith(b"\xff\xd8"):
+                    continue
+                self._set(jpeg)
+            except Exception:
+                try:
+                    if conn:
+                        conn.close()
+                except Exception:
+                    pass
+                conn = resp = None
+                buf = b""
+                fails += 1
+                # 有的 WDA 构建（8101 那台）不开设备端 9100，读流立刻被重置，改截图轮询
+                if fails >= 3 and self.wda_port:
+                    threading.Thread(target=self._shot_loop, daemon=True).start()
+                    return
+                time.sleep(0.4)
+
+    def _shot_loop(self):
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = "http://127.0.0.1:%d/screenshot" % self.wda_port
+        while not self.stop:
+            t0 = time.time()
+            try:
+                with op.open(url, timeout=8) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                raw = base64.b64decode(d.get("value") or "")
+                if raw:
+                    self._set(raw)
+            except Exception:
+                time.sleep(0.8)
+            time.sleep(max(0.0, 0.35 - (time.time() - t0)))
+
+
 class PhonePreview(ttk.Frame):
     """手机 MJPEG 实时画面预览（只读，不注入操作）。三段管线：读流 → 解码缩放 → 贴图。"""
 
@@ -294,111 +405,18 @@ class PhonePreview(ttk.Frame):
             self.text_in = tk.Entry(self, font=("Microsoft YaHei UI", 9))
             self.text_in.pack(fill="x", pady=(3, 0))
             self.text_in.bind("<Return>", lambda _e: self._send_text())
-        threading.Thread(target=self._mjpeg_worker, daemon=True).start()
-        threading.Thread(target=self._decode_worker, daemon=True).start()
+        threading.Thread(target=self._frame_worker, daemon=True).start()
         if self.can_ctl:
             threading.Thread(target=self._inject_worker, daemon=True).start()
         self.after(self.FRAME_MS, self._tick)
 
-    def _mjpeg_worker(self):
-        conn = resp = None
-        buf = b""
-        boundary = MJPEG_BOUNDARY
-        while not self.stop_flag:
-            try:
-                if conn is None:
-                    # 预览帧率先拉到 30：WDA 默认只推 10fps，画面比手上慢半拍。
-                    # 只对默认那台设（quick 的 session 只认默认设备），失败静默。
-                    if self.port == int(quick.MJPEG_PORT):
-                        quick.ensure_session()
-                        quick.tune_stream()
-                    # 每台设备一条 910N 转发：GUI 进程的 quick 身份是默认那台，
-                    # 必须显式传 port/udid，否则第二台端口没人建，画面永远黑
-                    if not quick.ensure_mjpeg_forward(
-                            self.port, self.udid, spawn=self._fwd_spawns < 2):
-                        if self._fwd_spawns < 2:
-                            self._fwd_spawns += 1
-                        time.sleep(0.6)
-                        continue
-                    conn = http.client.HTTPConnection(MJPEG_HOST, self.port, timeout=10)
-                    conn.request("GET", "/")
-                    resp = conn.getresponse()
-                    if resp.status != 200:
-                        resp.read()
-                        conn.close()
-                        conn = None
-                        time.sleep(0.5)
-                        continue
-                    boundary = _parse_boundary(resp.headers.get("Content-Type", "")) or MJPEG_BOUNDARY
-                    buf = b""
-                chunk = resp.read(65536)
-                if not chunk:
-                    raise EOFError("stream closed")
-                buf += chunk
-                jpeg, buf = _pop_jpeg_frame(buf, boundary)
-                if jpeg is None:
-                    continue
-                if not jpeg.startswith(b"\xff\xd8"):
-                    continue
-                t_req = time.time()
-                with self.lock:
-                    self.grabbed += 1
-                    if t_req >= self.raw_ts:
-                        self.raw = jpeg
-                        self.raw_ts = t_req
-                        self.raw_new = True
-                        self.used += 1
-            except Exception:
-                try:
-                    if conn:
-                        conn.close()
-                except Exception:
-                    pass
-                conn = resp = None
-                buf = b""
-                self._stream_fails += 1
-                # 有的 WDA 构建（8101 那台）根本不开设备端 9100 MJPEG server：
-                # 端口能连但读流立刻被重置，一直重试只会永远黑屏，改走 /screenshot 轮询
-                if self._stream_fails >= 3 and self.wda_port:
-                    try:
-                        self.state.configure(text="MJPEG 不可用，改用截图轮询",
-                                             foreground="#c80")
-                    except Exception:
-                        pass
-                    threading.Thread(target=self._shot_worker, daemon=True).start()
-                    return
-                time.sleep(0.4)
-
-    def _shot_worker(self):
-        """MJPEG 不可用时的兜底：按 WDA /screenshot 轮询取 PNG（约 2 帧/秒）。"""
-        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        url = f"http://127.0.0.1:{self.wda_port}/screenshot"
-        while not self.stop_flag:
-            t0 = time.time()
-            try:
-                with op.open(url, timeout=8) as r:
-                    d = json.loads(r.read().decode("utf-8"))
-                raw = base64.b64decode(d.get("value") or "")
-                if raw:
-                    with self.lock:
-                        self.raw = raw
-                        self.raw_ts = time.time()
-                        self.raw_new = True
-                        self.grabbed += 1
-                        self.used += 1
-            except Exception:
-                time.sleep(0.8)
-            time.sleep(max(0.0, 0.35 - (time.time() - t0)))
-
-    def _decode_worker(self):
+    def _frame_worker(self):
+        """从共享的 FrameHub 取帧，按本窗口尺寸缩放后交给 _tick 贴图。"""
         from PIL import Image
+        hub = FrameHub.get(self.port, self.udid, self.wda_port)
+        seq = 0
         while not self.stop_flag:
-            raw = None
-            with self.lock:
-                if self.raw_new and self.raw:
-                    raw = self.raw
-                    self.raw = None
-                    self.raw_new = False
+            raw, seq = hub.latest(seq)
             if raw is None:
                 time.sleep(0.008)
                 continue
@@ -410,9 +428,10 @@ class PhonePreview(ttk.Frame):
                 with self.lock:
                     self.pil = im
                     self.pil_new = True
+                self.grabbed += 1
             except Exception:
                 pass
-            del raw
+
 
     def _tick(self):
         im = None
