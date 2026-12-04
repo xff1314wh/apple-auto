@@ -26,6 +26,8 @@ SLOT = os.environ.get("WDA_SLOT", "").strip()
 BASE = os.environ.get("WDA_BASE", "").strip() or "http://127.0.0.1:8100"
 UDID = os.environ.get("WDA_UDID", "").strip() or "00008030-001E44DE02D0802E"
 MJPEG_PORT = int(os.environ.get("WDA_MJPEG_PORT", "").strip() or "9100")
+MJPEG_FPS = int(os.environ.get("WDA_MJPEG_FPS", "").strip() or "30")
+# WDA 的 MJPEG 默认只推 10fps，录屏预览明显滞后；30fps 实测 29fps。
 ACT_TIMEOUT = 8          # 点击 / 手势超时（秒）：正常 1~2s 就回，卡住也只等 8s 而不是 40s
 
 # session 文件按本地端口分家：两台手机各写各的，否则第二个建 session 会顶掉第一个，
@@ -97,6 +99,26 @@ def start(bundle=""):
     return {"session": sid}
 
 
+_FPS_TUNED = set()
+
+
+def tune_stream(sid=None, fps=None):
+    """把 MJPEG 推流帧率提到 MJPEG_FPS（默认 30）。
+
+    WDA 默认 10fps，预览比手上慢半拍；只影响预览流畅度，不改变点击与抓帧。
+    同一个 session 只设置一次。
+    """
+    sid = sid or session()
+    fps = MJPEG_FPS if fps is None else int(fps)
+    if not sid or fps <= 0 or (sid, fps) in _FPS_TUNED:
+        return None
+    r = _req("POST", f"/session/{sid}/appium/settings",
+             {"settings": {"mjpegServerFramerate": fps}}, timeout=10)
+    if not (isinstance(r, dict) and r.get("error")):
+        _FPS_TUNED.add((sid, fps))
+    return r
+
+
 def ensure_session():
     """任务开始前统一入口：校验当前会话是否还活着，失效才重建。
 
@@ -116,10 +138,12 @@ def ensure_session():
         alive = not (isinstance(probe, dict)
                      and (probe.get("error") or _session_dead(probe)))
         if alive:
+            tune_stream(sid)
             return {"session": sid, "reconnected": False, "error": None}
 
     nr = start("")
     if nr.get("session"):
+        tune_stream(nr["session"])
         return {"session": nr["session"], "reconnected": True, "error": None}
     return {"session": sid, "reconnected": False, "error": nr}
 

@@ -277,6 +277,11 @@ class PhonePreview(ttk.Frame):
         while not self.stop_flag:
             try:
                 if conn is None:
+                    # 预览帧率先拉到 30：WDA 默认只推 10fps，画面比手上慢半拍。
+                    # 只对默认那台设（quick 的 session 只认默认设备），失败静默。
+                    if self.port == int(quick.MJPEG_PORT):
+                        quick.ensure_session()
+                        quick.tune_stream()
                     # 每台设备一条 910N 转发：GUI 进程的 quick 身份是默认那台，
                     # 必须显式传 port/udid，否则第二台端口没人建，画面永远黑
                     if not quick.ensure_mjpeg_forward(
