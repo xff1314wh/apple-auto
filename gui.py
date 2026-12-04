@@ -489,9 +489,11 @@ class PhonePreview(ttk.Frame):
         p0 = self._to_phone(x0, y0)
         p1 = self._to_phone(ev.x, ev.y)
         moved = ((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2) ** 0.5
-        if self._dragging and moved >= 14:
+        # canvas 只有 180 宽，14pt 只对应 6px 鼠标抖动，太容易把点击判成短滑而丢掉；
+        # 手机侧 30pt（≈13px）以上才算滑动
+        if self._dragging and moved >= 30:
             self._send("swipe", p0[0], p0[1], p1[0], p1[1], max(dt, 120))
-        elif dt >= 700 and moved < 14:
+        elif dt >= 700 and moved < 8:
             self._send("hold", p0[0], p0[1], dt)
         else:
             self._send("tap", p0[0], p0[1])
@@ -511,6 +513,11 @@ class PhonePreview(ttk.Frame):
         self._send("text", s)
 
     def _inject_worker(self):
+        # 手动遥控的是当前前台 App，出错恢复也必须拉回它，否则会被设成快手极速版
+        try:
+            quick.set_target_bundle(quick.active_bundle())
+        except Exception:
+            pass
         while not self.stop_flag:
             try:
                 kind, args = self.inject_q.get(timeout=0.3)
@@ -528,7 +535,8 @@ class PhonePreview(ttk.Frame):
                 elif kind == "text":
                     # 自绘输入框（支付宝等）只认单字符，且每字前要重戳一次输入框
                     n, tot = quick.type_chars(args[0], box_xy=self._last_tap,
-                                              pre_gap=0.30, post_gap=0.65)
+                                              pre_gap=0.30, post_gap=0.65,
+                                              auto_focus=True)
                     if n < tot:
                         ok, msg = False, "%d/%d 个字符没进" % (tot - n, tot)
                     elif self._last_tap is None:

@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -235,7 +236,30 @@ def keys(text):
     return r
 
 
-def type_chars(text, box_xy=None, pre_gap=0.30, post_gap=0.45):
+def find_input_point():
+    """当前页第一个可编辑输入框的中心点（逻辑坐标）；找不到返回 None。
+
+    用于不依赖「用户先点一下框」的输入：支付宝这类自绘输入框读不到 value，
+    但节点本身还在 source 里，能拿到 rect。
+    """
+    r = _req("GET", f"/session/{session()}/source", None, timeout=20)
+    s = r.get("value") or ""
+    for tag in ("SecureTextField", "TextField", "TextView"):
+        for m in re.finditer(r"<XCUIElementType" + tag + r" ([^>]*)>", s):
+            a = m.group(1)
+            if 'enabled="true"' not in a or 'visible="true"' not in a:
+                continue
+            rc = re.search(r'x="(-?\d+)" y="(-?\d+)" width="(\d+)" height="(\d+)"', a)
+            if not rc:
+                continue
+            x, y, w, h = (int(v) for v in rc.groups())
+            if w < 20 or h < 10:
+                continue
+            return (x + w // 2, y + h // 2)
+    return None
+
+
+def type_chars(text, box_xy=None, pre_gap=0.30, post_gap=0.65, auto_focus=False):
     """逐字符输入：每个字符打之前重新点一次输入框。
 
     支付宝等自绘输入框（XCUIElementTypeTextView）只认单字符注入，
@@ -243,6 +267,8 @@ def type_chars(text, box_xy=None, pre_gap=0.30, post_gap=0.45):
     box_xy 为输入框中心的逻辑坐标；None 表示不重复点击。
     返回 (成功字符数, 总数)。
     """
+    if box_xy is None and auto_focus:
+        box_xy = find_input_point()
     ok = 0
     for ch in text:
         if box_xy:
@@ -323,6 +349,18 @@ def source(path):
 # 返回 400 "invalid element state" —— 表现就是"手机点不动了"，其实 session 没死。
 # 记录目标 bundle，出错时重新激活它就能继续用同一个 session。
 TARGET_BUNDLE = os.environ.get("TASK_BUNDLE") or "com.kuaishou.nebula"
+
+
+def set_target_bundle(bid):
+    """改「出错时拉回前台」的目标 App。
+
+    遥控别的 App（如支付宝）前必须设成当前前台，否则任何一次 invalid state
+    都会把快手拉回来，表现就是「点一下被吞、页面还跳走了」。
+    """
+    global TARGET_BUNDLE
+    if bid:
+        TARGET_BUNDLE = bid
+    return TARGET_BUNDLE
 
 
 def _invalid_state(resp):
