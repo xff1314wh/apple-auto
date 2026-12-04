@@ -752,9 +752,19 @@ class RecorderApp:
                     ok = not (isinstance(r, dict) and r.get("error"))
                     err = str(r)[:100] if not ok else ""
                 elif kind == "text":
-                    r = quick.keys(args[0])
-                    ok = not (isinstance(r, dict) and r.get("error"))
-                    err = str(r)[:100] if not ok else ""
+                    # 键盘没弹起时先自己去点输入框；还起不来就明确报错，别静默丢字
+                    if not quick.keyboard_shown():
+                        quick.focus_input()
+                        if quick.wait_keyboard(1.5):
+                            r = quick.keys(args[0])
+                        else:
+                            r = None
+                            ok, err = False, "键盘没弹起，文字没发出去（先手动点一下手机上的输入框）"
+                    else:
+                        r = quick.keys(args[0])
+                    if r is not None:
+                        ok = not (isinstance(r, dict) and r.get("error"))
+                        err = str(r)[:100] if not ok else ""
                 elif kind == "home":
                     r = quick.press_home()
                     ok = not (isinstance(r, dict) and r.get("error"))

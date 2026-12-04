@@ -235,6 +235,42 @@ def keys(text):
     return r
 
 
+def keyboard_shown():
+    """系统键盘当前是否弹着。"""
+    r = _req("GET", f"/session/{session()}/wda/keyboard/shown", None, timeout=8)
+    return bool(r.get("value"))
+
+
+def wait_keyboard(timeout=2.0):
+    """等键盘起来，超时返回 False。"""
+    t = time.time()
+    while time.time() - t < timeout:
+        if keyboard_shown():
+            return True
+        time.sleep(0.15)
+    return keyboard_shown()
+
+
+def focus_input():
+    """键盘没起时自己去点页面上的输入框。返回 (ok, err)。"""
+    sid = session()
+    r = _req("POST", f"/session/{sid}/elements",
+             {"using": "xpath",
+              "value": "//XCUIElementTypeTextField | //XCUIElementTypeSecureTextField "
+                       "| //XCUIElementTypeTextView | //XCUIElementTypeSearchField"},
+             timeout=15)
+    els = r.get("value") or []
+    if not isinstance(els, list) or not els:
+        return False, "当前页没找到输入框"
+    eid = els[0].get("ELEMENT") or els[0].get("element-6066-11e4-a52e-4f735466cecf")
+    rr = _req("GET", f"/session/{sid}/element/{eid}/rect", None, timeout=10)
+    rc = rr.get("value") or {}
+    if not rc:
+        return False, "拿不到输入框位置"
+    tap2(int(rc["x"] + rc["width"] / 2), int(rc["y"] + rc["height"] / 2))
+    return True, ""
+
+
 def shot(path):
     r = _req("GET", f"/session/{session()}/screenshot", timeout=20)
     b64 = (r.get("value") or "")
