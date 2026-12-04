@@ -113,6 +113,9 @@ def tune_stream(sid=None, fps=None):
     """
     sid = sid or session()
     fps = MJPEG_FPS if fps is None else int(fps)
+    # 上限 30：真机实测 45 只多 3 帧且单帧体积翻倍，60 会把 WDA 的 mjpeg server
+    # 直接打挂（9100 拒连，只能重连恢复）。
+    fps = max(5, min(fps, 30))
     if not sid or (sid, fps) in _TUNED:
         return None
     r = _req("POST", f"/session/{sid}/appium/settings",
