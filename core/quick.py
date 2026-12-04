@@ -99,25 +99,29 @@ def start(bundle=""):
     return {"session": sid}
 
 
-_FPS_TUNED = set()
+_TUNED = set()
 
 
 def tune_stream(sid=None, fps=None):
-    """把 MJPEG 推流帧率提到 MJPEG_FPS（默认 30）。
+    """把会话的三件事一次调好（同一 session 只做一次）：
 
-    WDA 默认 10fps，预览比手上慢半拍；只影响预览流畅度，不改变点击与抓帧。
-    同一个 session 只设置一次。
+    1. mjpegServerFramerate：WDA 默认只推 10fps，预览比手上慢半拍；
+    2. waitForIdleTimeout / animationCoolOffTimeout：默认 10s / 2s，
+       每次交互后 WDA 都要等 app「静止」，而快手播放页的视频一直在动，
+       永远等不到静止，点击就会卡到超时才返回（实测 8.71s，压到 0.1s 后 0.41s）。
+    只影响等待策略，不改变点击与抓帧的语义。
     """
     sid = sid or session()
     fps = MJPEG_FPS if fps is None else int(fps)
-    if not sid or fps <= 0 or (sid, fps) in _FPS_TUNED:
+    if not sid or (sid, fps) in _TUNED:
         return None
     r = _req("POST", f"/session/{sid}/appium/settings",
-             {"settings": {"mjpegServerFramerate": fps}}, timeout=10)
+             {"settings": {"mjpegServerFramerate": fps,
+                           "waitForIdleTimeout": 0.1,
+                           "animationCoolOffTimeout": 0.1}}, timeout=10)
     if not (isinstance(r, dict) and r.get("error")):
-        _FPS_TUNED.add((sid, fps))
+        _TUNED.add((sid, fps))
     return r
-
 
 def ensure_session():
     """任务开始前统一入口：校验当前会话是否还活着，失效才重建。
