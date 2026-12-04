@@ -76,8 +76,26 @@ def _req(method, path, payload=None, timeout=40, _retried=False):
     return _req(method, path, payload, timeout, _retried=True)
 
 
+BUNDLE_FILE = SID_FILE + ".bundle"
+
+
 def session():
     return open(SID_FILE, encoding="utf-8-sig").read().strip()
+
+
+def bound_bundle():
+    """当前 session 创建时绑定的 bundleId；空串表示不绑定（能操作任意前台 App）。"""
+    try:
+        return open(BUNDLE_FILE, encoding="utf-8-sig").read().strip()
+    except Exception:
+        return ""
+
+
+def _write_bound(bundle):
+    try:
+        open(BUNDLE_FILE, "w", encoding="utf-8").write(bundle or "")
+    except Exception:
+        pass
 
 
 def active_bundle():
@@ -97,6 +115,7 @@ def start(bundle=""):
     if not sid:
         return {"error": r}
     open(SID_FILE, "w", encoding="utf-8").write(sid)
+    _write_bound(bundle)
     return {"session": sid}
 
 
@@ -146,8 +165,17 @@ def ensure_session():
         alive = not (isinstance(probe, dict)
                      and (probe.get("error") or _session_dead(probe)))
         if alive:
-            tune_stream(sid)
-            return {"session": sid, "reconnected": False, "error": None}
+            bound = bound_bundle()
+            if not bound:
+                tune_stream(sid)
+                return {"session": sid, "reconnected": False, "error": None}
+            # 绑定了某个 App：截图能取不代表能用 —— App 一旦退出，这个 session 上
+            # 所有交互都会 400「is not running」，必须确认它还在前台
+            info = _send_once("GET", f"/session/{sid}/wda/activeAppInfo", None, 8)
+            cur = ((info or {}).get("value") or {}).get("bundleId") or ""
+            if cur == bound:
+                tune_stream(sid)
+                return {"session": sid, "reconnected": False, "error": None}
 
     nr = start("")
     if nr.get("session"):
