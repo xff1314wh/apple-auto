@@ -99,10 +99,20 @@ def _write_bound(bundle):
 
 
 def active_bundle():
-    """当前前台 App 的 bundleId；取不到返回空串（不要误判为第三方）。"""
-    r = _req("GET", f"/session/{session()}/wda/activeAppInfo", None, timeout=10)
-    v = r.get("value") or {}
-    return v.get("bundleId") or ""
+    """当前前台 App 的 bundleId；取不到返回空串。
+
+    刚重建 session / App 正在切换的瞬间会返回空，直接信它会把「其实在第三方 App」
+    误判成「已在目标 App」，退页面时就会一直空点固定坐标。所以重试两次。
+    """
+    for i in range(3):
+        r = _req("GET", f"/session/{session()}/wda/activeAppInfo", None, timeout=10)
+        v = r.get("value") or {}
+        bid = v.get("bundleId") or ""
+        if bid:
+            return bid
+        if i < 2:
+            time.sleep(0.2)
+    return ""
 
 
 def start(bundle=""):

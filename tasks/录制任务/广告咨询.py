@@ -2425,6 +2425,14 @@ def _back_to_ks():
     """
     cur = quick.active_bundle()
     if not cur:
+        # 取不到 ≠ 在快手。原来这里直接 return True，人其实还在第三方 H5 里，
+        # close_ad 就会一直点 H5 的 × / 箭头空转（每层只点一次，8 层烧完就卡死）。
+        log("  取不到前台 App，按不在目标 App 处理，强切一次前台")
+        try:
+            quick.app_activate(TASK_BUNDLE)
+            time.sleep(0.6)
+        except Exception:
+            pass
         return True
     # 严格只认本轮任务的 App：停在「另一个快手」也算走错场，必须切回来
     if cur == TASK_BUNDLE:
