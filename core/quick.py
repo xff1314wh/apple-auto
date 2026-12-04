@@ -231,7 +231,7 @@ def tap(x, y):
 def keys(text):
     r = _req("POST", f"/session/{session()}/wda/keys", {"value": [text]})
     if _invalid_state(r):
-        _recover_app()
+        _repair(r)
         r = _req("POST", f"/session/{session()}/wda/keys", {"value": [text]})
     return r
 
@@ -379,6 +379,35 @@ def _recover_app():
     time.sleep(0.8)
 
 
+def _err_text(resp):
+    try:
+        return json.dumps(resp, ensure_ascii=False)
+    except Exception:
+        return str(resp)
+
+
+def _app_gone(resp):
+    """session 绑定的 App 已经不在运行（退出/闪退/被清后台）。
+
+    这种状态下所有交互都返回 400「is not running」，而且激活任何别的 App 都救不回来
+    —— 必须重建 session，否则表现就是「手机彻底点不动」。
+    """
+    t = _err_text(resp)
+    return ("is not running" in t) or ("possibly crashed" in t) or ("has died" in t)
+
+
+def _repair(resp):
+    """交互失败后的恢复：App 没了就重建 session，否则只是被切后台，拉回前台即可。"""
+    if _app_gone(resp):
+        try:
+            start("")
+            time.sleep(0.5)
+            return
+        except Exception:
+            pass
+    _recover_app()
+
+
 def tap2(x, y):
     x, y = screen.scaled((x, y))
     acts = {"actions": [{"type": "pointer", "id": "finger1",
@@ -390,7 +419,7 @@ def tap2(x, y):
                              {"type": "pointerUp", "button": 0}]}]}
     r = _req("POST", f"/session/{session()}/actions", acts, timeout=ACT_TIMEOUT)
     if _invalid_state(r):
-        _recover_app()
+        _repair(r)
         r = _req("POST", f"/session/{session()}/actions", acts, timeout=ACT_TIMEOUT)
     return r
 
