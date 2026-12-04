@@ -282,9 +282,11 @@ ISSUES = [
     {"name": "离开挽留弹窗", "keywords": ["继续浏览"],
      "points": [{"action": "tap", "x": 137, "y": 612, "label": "继续浏览"}],
      "max_rounds": 2, "note": "只给广告页那张挽留卡用：点继续浏览关掉"},
-    {"name": "定位授权弹窗", "keywords": ["想使用你当前的位置", "精确位置"],
-     "points": [{"action": "tap", "x": 140, "y": 517, "label": "不允许"}],
-     "max_rounds": 2, "note": "WebView 定位授权，点不允许拒绝"},
+    {"name": "定位授权弹窗", "keywords": ["想使用你当前的位置", "精确位置", "使用你的位置",
+                                     "获取你的位置", "允许访问位置", "想访问你的位置"],
+     "points": [{"action": "tap", "x": 243, "y": 517, "label": "允许"}],
+     "max_rounds": 2, "note": "定位授权一律点「允许」（右侧按钮）；按钮文案各版 iOS 不同，"
+                              "主路径走 grant_system_alert 按 source 文案匹配"},
     {"name": "再看1个金币弹窗", "keywords": ["再看1个", "再看一个"],
      "points": [{"action": "tap", "x": 208, "y": 515, "label": "领取奖励接下一"}],
      "max_rounds": 30, "note": "「再看1个·最高领3000金币」浮层的兜底处置（正常路径由 run_ad 的 promo 分支接管）；点 × 会回任务中心断链"},
@@ -642,9 +644,25 @@ def _source_hit(nodes, words, skip_titles=False):
     return None
 
 
-_SYS_ALERT_KW = ("想使用你当前的位置", "使用你的位置", "获取你的位置", "允许访问",
-                 "想给您发送通知", "想要发送通知", "想访问你的")
-_ALERT_OK = ("允许", "好", "允许一次", "允许使用", "Allow", "OK", "确定")
+_SYS_ALERT_KW = ("想使用你当前的位置", "想使用您当前的位置", "使用你的位置", "使用您的位置",
+                 "获取你的位置", "获取您的位置", "允许访问", "想访问你的位置", "想访问您的位置",
+                 "想给您发送通知", "想要发送通知", "想给您推送", "想访问你的")
+# 「允许」按钮的文案每版 iOS 都不一样，必须用包含匹配；
+# 但 "不允许" 里也含 "允许"，所以先排掉否定词，否则会把弹窗点成拒绝。
+_ALLOW_DENY = ("不允许", "拒绝", "暂不", "以后", "Don't", "Never", "不允许一次")
+
+_ALLOW_OK = ("使用App时允许", "使用App期间允许", "使用期间允许", "仅使用期间",
+             "允许一次", "允许使用", "允许", "同意", "好", "确定", "Allow", "OK")
+
+
+def _is_allow(name):
+    """这个文案是不是「允许」类按钮。"""
+    t = (name or "").strip()
+    if not t:
+        return False
+    if any(d in t for d in _ALLOW_DENY):
+        return False
+    return any(k in t for k in _ALLOW_OK)
 
 
 def grant_system_alert(items=None):
@@ -668,7 +686,7 @@ def grant_system_alert(items=None):
     if not any(k in blob for k in _SYS_ALERT_KW):
         return None
     btn = next((n for n in nodes
-                if n["type"] == "XCUIElementTypeButton" and (n["name"] or "") in _ALERT_OK), None)
+                if n["type"] == "XCUIElementTypeButton" and _is_allow(n["name"])), None)
     if btn is None:
         return False
     log(f"  系统弹窗「{blob[:22]}」→ 点「{btn['name']}」")
@@ -1625,14 +1643,14 @@ def _grant_location(nodes):
     同意后系统会按定位自动带出最近的店，比手动逐级选省事。
     """
     if not any(("位置信息" in (n["name"] or "")) or ("地理位置" in (n["name"] or ""))
-               for n in nodes):
+               or ("定位" in (n["name"] or "")) for n in nodes):
         return False
     agree = next((n for n in nodes
                   if n["type"] in ("XCUIElementTypeButton", "XCUIElementTypeStaticText")
-                  and (n["name"] or n["value"]) == "同意"), None)
+                  and (_is_allow(n["name"]) or _is_allow(n["value"]))), None)
     if agree is None:
         return False
-    log("  定位授权浮层：点同意（授权后门店按位置自动带出）")
+    log("  定位授权浮层：点允许／同意（授权后门店按位置自动带出）")
     quick.tap2(*agree["center"])
     time.sleep(POST_OPEN + 0.4)
     return True
