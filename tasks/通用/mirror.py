@@ -754,7 +754,7 @@ class RecorderApp:
                 elif kind == "text":
                     # 自绘输入框（支付宝密码框）keyboard_shown 恒为 False，
                     # 且整串 typeText 会被吞，只能逐字符发。
-                    _n, _tot = quick.type_chars(args[0], pre_gap=0.0, post_gap=0.15)
+                    _n, _tot = quick.type_chars(args[0], pre_gap=0.0, post_gap=0.65)
                     r = {} if _n == _tot else {"error": "%d/%d 个字符没发出去" % (_tot - _n, _tot)}
                     if r is not None:
                         ok = not (isinstance(r, dict) and r.get("error"))
