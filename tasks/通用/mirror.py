@@ -7,7 +7,7 @@
 手势识别：
   按下就松、几乎没动   → 单击
   按住超过 700ms 再松   → 长按
-  按下后拖动超过 8 像素  → 滑动
+  按下后拖动超过 20 像素  → 滑动（手机侧位移不足 14 点仍按单击算）
   右侧输入框点「输入」    → 键入文字（手机焦点要已在输入框里）
 
 画面管线（三段并行）：
@@ -58,7 +58,8 @@ TASK_GROUP = "录制任务"
 PHONE_W, PHONE_H = 414, 896
 VIEW_W = 356
 VIEW_H = round(VIEW_W * PHONE_H / PHONE_W)   # 770
-DRAG_PX = 8
+DRAG_PX = 20                  # 画布位移超过这么多才算拖动（约合 23 个手机点）
+SWIPE_MIN_PT = 14             # 拖动后手机侧位移不足这么多点，仍按单击下发
 LONG_MS = 700
 FRAME_MS = 20             # 显示节拍固定 50 帧/秒上限，节奏均匀
 
@@ -523,7 +524,7 @@ class RecorderApp:
                                          width=2, tags="preview")
             self.canvas.tag_raise("preview")
             return
-        if abs(ev.x - x0) + abs(ev.y - y0) > DRAG_PX:
+        if ((ev.x - x0) ** 2 + (ev.y - y0) ** 2) ** 0.5 > DRAG_PX:
             self.dragging = True
             self.canvas.delete("preview")
             self.canvas.create_line(x0, y0, ev.x, ev.y, fill="#ff3b30", width=2, tags="preview")
@@ -591,10 +592,15 @@ class RecorderApp:
         self.canvas.delete("mark")
         self.canvas.delete("preview")
 
-        if self.dragging:
+        moved = ((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2) ** 0.5
+        if self.dragging and moved >= SWIPE_MIN_PT:
             self._record("swipe", p0[0], p0[1], p1[0], p1[1], max(dt, 120))
             self.canvas.create_line(x0, y0, ev.x, ev.y, fill="#0a7a52", width=2, tags="mark")
             self._dot(ev.x, ev.y, "#0a7a52")
+        elif self.dragging:
+            # 拖了但手机侧几乎没位移：按单击下发，否则"原地滑动"在 App 里等于没点
+            self._record("tap", p0[0], p0[1])
+            self._dot(ev.x, ev.y, "#ff3b30")
         elif dt >= LONG_MS:
             self._record("hold", p0[0], p0[1], dt)
             self._dot(ev.x, ev.y, "#ff9500")
@@ -690,6 +696,12 @@ class RecorderApp:
         self._refresh_events()
 
         if self.inject_on.get() or force_inject:
+            if self.inject_q.full():
+                try:
+                    self.inject_q.get_nowait()   # 丢最旧的那条，新动作优先送达
+                except queue.Empty:
+                    pass
+                self._log("注入队列积压，已丢弃最旧一条")
             try:
                 self.inject_q.put_nowait((kind, args))
             except queue.Full:
@@ -725,7 +737,6 @@ class RecorderApp:
 
             # 注入忙标记（MJPEG 读流走独立长连接、不抢 WDA，这里仅作状态占位）
             self.act_busy.set()
-            time.sleep(0.05)         # 极短间隔等队列稳一下；长链接后已无在飞截图请求
             ok, err = True, ""
             try:
                 if kind == "tap":
