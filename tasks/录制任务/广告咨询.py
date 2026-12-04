@@ -625,11 +625,16 @@ AGGREGATE_WORDS = ["去看看", "立即领取", "倾情推荐", "条评价", "�
                    "商户", "免费体验"]
 
 
-def _source_hit(nodes, words):
-    """source 节点 name/value/placeholder 命中关键词；nodes 为空返回 None（交 OCR 兜底）。"""
+def _source_hit(nodes, words, skip_titles=False):
+    """source 节点 name/value/placeholder 命中关键词；nodes 为空返回 None（交 OCR 兜底）。
+
+    skip_titles=True 时同样跳过标题型节点名，和 OCR 侧的 hit() 保持一致。
+    """
     if not nodes:
         return None
     for n in nodes:
+        if skip_titles and any(m in (n["name"] or "") for m in _TITLE_MARKS):
+            continue
         blob = f"{n['name'] or ''} {n['value'] or ''} {n['placeholder'] or ''}".lower()
         for kw in words:
             if kw and kw.lower() in blob:
