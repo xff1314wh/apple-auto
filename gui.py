@@ -266,8 +266,30 @@ class PhonePreview(ttk.Frame):
                                font=("Microsoft YaHei UI", 8))
         self.state.pack(anchor="w", pady=(3, 0))
 
+        # ---- 遥控：画面点击 / 拖动 / 长按 / 打字，直接注入到手机 ----
+        # 注入走 GUI 进程的 quick 身份（默认那台 8100）；别的设备只给只读预览，避免打错机
+        self.logical = (PHONE_W, PHONE_H)
+        self.can_ctl = int(self.wda_port or 0) == 8100
+        self.inject_q = queue.Queue()
+        self._press = None
+        self._dragging = False
+        self._last_tap = None
+        self.act = ttk.Label(self, text="点画面即可操作" if self.can_ctl else "只读预览（仅设备 1 可操作）",
+                             foreground="#666", font=("Microsoft YaHei UI", 8), wraplength=view_w)
+        self.act.pack(anchor="w", pady=(3, 0))
+        self.text_in = None
+        if self.can_ctl:
+            self.canvas.configure(cursor="hand2")
+            self.canvas.bind("<Button-1>", self._on_press)
+            self.canvas.bind("<B1-Motion>", self._on_motion)
+            self.canvas.bind("<ButtonRelease-1>", self._on_release)
+            self.text_in = tk.Entry(self, font=("Microsoft YaHei UI", 9))
+            self.text_in.pack(fill="x", pady=(3, 0))
+            self.text_in.bind("<Return>", lambda _e: self._send_text())
         threading.Thread(target=self._mjpeg_worker, daemon=True).start()
         threading.Thread(target=self._decode_worker, daemon=True).start()
+        if self.can_ctl:
+            threading.Thread(target=self._inject_worker, daemon=True).start()
         self.after(self.FRAME_MS, self._tick)
 
     def _mjpeg_worker(self):
@@ -414,6 +436,87 @@ class PhonePreview(ttk.Frame):
             self.fps_t = time.time()
         if not self.stop_flag:
             self.after(self.FRAME_MS, self._tick)
+
+    # ---------------- 遥控注入 ----------------
+    def _to_phone(self, x, y):
+        lw, lh = self.logical
+        return (round(x * lw / self.view_w), round(y * lh / self.view_h))
+
+    def _on_press(self, ev):
+        self._press = (ev.x, ev.y, time.time())
+        self._dragging = False
+
+    def _on_motion(self, ev):
+        if not self._press:
+            return
+        x0, y0, _t = self._press
+        if ((ev.x - x0) ** 2 + (ev.y - y0) ** 2) ** 0.5 > 8:
+            self._dragging = True
+
+    def _on_release(self, ev):
+        if not self._press:
+            return
+        x0, y0, t0 = self._press
+        self._press = None
+        dt = int((time.time() - t0) * 1000)
+        p0 = self._to_phone(x0, y0)
+        p1 = self._to_phone(ev.x, ev.y)
+        moved = ((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2) ** 0.5
+        if self._dragging and moved >= 14:
+            self._send("swipe", p0[0], p0[1], p1[0], p1[1], max(dt, 120))
+        elif dt >= 700 and moved < 14:
+            self._send("hold", p0[0], p0[1], dt)
+        else:
+            self._send("tap", p0[0], p0[1])
+
+    def _send(self, kind, *args):
+        if kind in ("tap", "hold"):
+            self._last_tap = (args[0], args[1])      # 输入时的重戳锚点
+        self.inject_q.put((kind, args))
+
+    def _send_text(self):
+        if not self.text_in:
+            return
+        s = self.text_in.get().strip()
+        if not s:
+            return
+        self.text_in.delete(0, "end")
+        self._send("text", s)
+
+    def _inject_worker(self):
+        while not self.stop_flag:
+            try:
+                kind, args = self.inject_q.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            ok, msg = True, ""
+            t = time.time()
+            try:
+                if kind == "tap":
+                    quick.tap2(*args)
+                elif kind == "hold":
+                    quick.long_press(*args)
+                elif kind == "swipe":
+                    quick.swipe2(*args)
+                elif kind == "text":
+                    # 自绘输入框（支付宝等）只认单字符，且每字前要重戳一次输入框
+                    n, tot = quick.type_chars(args[0], box_xy=self._last_tap,
+                                              pre_gap=0.30, post_gap=0.65)
+                    if n < tot:
+                        ok, msg = False, "%d/%d 个字符没进" % (tot - n, tot)
+                    elif self._last_tap is None:
+                        msg = "没点过输入框，可能漏字"
+            except Exception as e:
+                ok, msg = False, "%s: %s" % (type(e).__name__, e)
+            self.after(0, self._show_act, kind, ok, msg, time.time() - t)
+
+    def _show_act(self, kind, ok, msg, dt):
+        name = {"tap": "点击", "hold": "长按", "swipe": "滑动", "text": "输入"}.get(kind, kind)
+        if ok:
+            self.act.configure(text="✓ %s %.2fs%s" % (name, dt, ("（%s）" % msg) if msg else ""),
+                               foreground="#0a7a52")
+        else:
+            self.act.configure(text="✗ %s：%s" % (name, msg[:40]), foreground="#c0392b")
 
     def close(self):
         self.stop_flag = True
