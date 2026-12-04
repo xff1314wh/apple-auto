@@ -235,6 +235,25 @@ def keys(text):
     return r
 
 
+def type_chars(text, box_xy=None, pre_gap=0.30, post_gap=0.45):
+    """逐字符输入：每个字符打之前重新点一次输入框。
+
+    支付宝等自绘输入框（XCUIElementTypeTextView）只认单字符注入，
+    整串 typeText 会被吞掉（实测 6 位一字不进），必须一位一位打。
+    box_xy 为输入框中心的逻辑坐标；None 表示不重复点击。
+    返回 (成功字符数, 总数)。
+    """
+    ok = 0
+    for ch in text:
+        if box_xy:
+            tap(box_xy[0], box_xy[1])
+            time.sleep(pre_gap)
+        r = keys(ch)
+        if not r.get("error"):
+            ok += 1
+        time.sleep(post_gap)
+    return ok, len(text)
+
 def keyboard_shown():
     """系统键盘当前是否弹着。"""
     r = _req("GET", f"/session/{session()}/wda/keyboard/shown", None, timeout=8)
