@@ -431,7 +431,7 @@ class InjectChannel:
 class PhonePreview(ttk.Frame):
     """手机 MJPEG 实时画面预览（只读，不注入操作）。三段管线：读流 → 解码缩放 → 贴图。"""
 
-    FRAME_MS = 40
+    FRAME_MS = 33        # 对齐 30fps 的流，不再让显示慢一档
 
     def __init__(self, master, view_w=180, port=None, udid=None, wda_port=None,
                  zoomable=True):
@@ -455,6 +455,7 @@ class PhonePreview(ttk.Frame):
         self.item = None
         self.grabbed = self.used = self.shown = 0
         self.fps_t = time.time()
+        self._fast_until = 0.0        # 动作刚发生时短时提高贴图频率
 
         head = ttk.Frame(self)
         head.pack(fill="x")
@@ -505,9 +506,10 @@ class PhonePreview(ttk.Frame):
                 time.sleep(0.008)
                 continue
             try:
-                im = Image.open(io.BytesIO(raw)).convert("RGB")
-                if im.width >= 600:
-                    im = im.reduce(2)
+                im = Image.open(io.BytesIO(raw))
+                # draft 让 JPEG 直接按 1/2、1/4 解码，比解全图再缩快 2-5 倍
+                im.draft("RGB", (self.view_w, self.view_h))
+                im = im.convert("RGB")
                 im = im.resize((self.view_w, self.view_h), Image.BILINEAR)
                 with self.lock:
                     self.pil = im
@@ -546,7 +548,11 @@ class PhonePreview(ttk.Frame):
             self.shown = self.grabbed = self.used = 0
             self.fps_t = time.time()
         if not self.stop_flag:
-            self.after(self.FRAME_MS, self._tick)
+            self.after(self._next_delay(), self._tick)
+
+    def _next_delay(self):
+        """动作刚发生时用 16ms 贴图，让反馈更跟手；平时按流帧率走。"""
+        return 16 if time.time() < self._fast_until else self.FRAME_MS
 
     # ---------------- 遥控注入 ----------------
     def _to_phone(self, x, y):
@@ -602,6 +608,7 @@ class PhonePreview(ttk.Frame):
             pass
 
     def _show_act(self, kind, ok, msg, dt):
+        self._fast_until = time.time() + 1.2      # 动作后 1.2s 内加速刷新
         name = {"tap": "点击", "hold": "长按", "swipe": "滑动", "text": "输入"}.get(kind, kind)
         pend = self.ch.pending()
         if pend:
