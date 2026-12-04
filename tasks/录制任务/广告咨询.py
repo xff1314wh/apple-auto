@@ -232,7 +232,9 @@ LEAD_CTA = ["获取专属方案", "获取方案", "免费获取方案", "领取�
 
 CONSULT_ONLY = ["立即咨询", "在线咨询", "免费咨询", "预约咨询",
                 "免费预约", "立即预约", "预约体验", "马上预约",
-                "免费申请", "在线申请", "测评申请"]
+                "免费申请", "在线申请", "测评申请",
+                # 美团/大众点评类落地页右下角只有一颗「咨询」浮动球，没有前缀
+                "咨询"]
 # 直播页识别特征：source 节点词可直接命中；OCR 走 _ocr_live 加严判定。
 # 「说点什么」只是通用评论框占位，普通广告页也有，单凭它会误判成直播页并整轮空转。
 # 注意：「说点什么」是通用评论框占位，普通广告播放页也有，不能算直播特征
@@ -349,10 +351,27 @@ def shot_items():
         return []
 
 
-def hit(items, keywords):
-    """返回第一个关键词命中的 OcrItem；未命中 None。"""
-    for it in items:
+# 标题/分隔语里才会出现的符号：带这些的一律不当按钮
+_TITLE_MARKS = ("-", "—", "–", "·", "•", "|", "：")
+
+
+def hit(items, keywords, skip_titles=False):
+    """返回第一个关键词命中的 OcrItem；未命中 None。
+
+    skip_titles=True 时跳过标题型文本。落地页上「立即预约-免费咨询」这种大标题
+    同时含有「立即预约」和「免费咨询」，按 OCR 顺序会排在最前面，一点就点在标题上，
+    看起来就是「咨询按钮点不动」；真正的入口是右下角那颗「咨询」浮动球。
+    """
+    seq = items
+    if skip_titles:
+        # 按钮文案通常比标题短：短的优先，避免又命中长标题
+        seq = sorted(items, key=lambda it: len((it.text or "").strip()))
+    for it in seq:
         t = (it.text or "").lower()
+        if skip_titles:
+            core = t.strip()
+            if any(m in core for m in _TITLE_MARKS):
+                continue
         if any(kw and kw.lower() in t for kw in keywords):
             return it
     return None
@@ -848,7 +867,7 @@ def classify(items, nodes=None):
     # 之前卡在 >=2 上，这类页面全落 unknown 被空滑当死页处理。
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1:
         return "aggregate"
-    if hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
+    if hit(items, CONSULT_ONLY, skip_titles=True) or _source_hit(nodes, CONSULT_ONLY, skip_titles=True):
         return "consult"
     # 只认结构（多条评价 / 多个评分）；「商户」「倾情推荐」「立即领取」这类文案
     # 在单张卡片的详情页里也有，按词表判会把详情页当成列表页去乱点。
@@ -869,7 +888,7 @@ def classify(items, nodes=None):
 # ============ 分支处置 ============
 def _landing_cta(items):
     """页面带明确的落地页 CTA（咨询按钮 / 查看详情）：说明人已经在落地页，不在播放页。"""
-    if hit(items, CONSULT_ONLY) is not None:
+    if hit(items, CONSULT_ONLY, skip_titles=True) is not None:
         return True
     return any(any(k in (it.text or "") for k in _DETAIL_ENDS) for it in items)
 
@@ -1159,13 +1178,13 @@ def wait_countdown(max_wait=None):
 def open_consult():
     """点播放页底部转化 / 咨询按钮；首点常只展开卡片，二次点才跳落地页。"""
     items = shot_items()
-    btn = hit(items, CONSULT_BTNS)
+    btn = hit(items, CONSULT_BTNS, skip_titles=True)
     # 先按 OCR 命中点；兜底展开态坐标
     tap_item(btn, C_CONSULT_OPEN)
     time.sleep(POST_OPEN)
     # 二次点：若仍是收起卡片，再点一次
     items = shot_items()
-    btn = hit(items, CONSULT_BTNS)
+    btn = hit(items, CONSULT_BTNS, skip_titles=True)
     if btn is not None:
         # 展开后按钮位置会变，用新帧坐标，不写死
         quick.tap2(*btn.center)
@@ -3317,7 +3336,7 @@ def identify(page):
     if hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS):
         caps["consult"] = True        # 已经在会话里，按咨询处置
         caps["video"] = False         # 会话页没有倒计时，别在这儿等
-    elif hit(items, CONSULT_ONLY) or _source_hit(nodes, CONSULT_ONLY):
+    elif hit(items, CONSULT_ONLY, skip_titles=True) or _source_hit(nodes, CONSULT_ONLY, skip_titles=True):
         caps["consult"] = True
     # 与 classify 的 aggregate 判定保持一致（>=1）：只有一张卡片的详情入口也是列表页，
     # 卡在 >=2 会把「点咨询后进的商户列表页」判成无动作，直接白退，
