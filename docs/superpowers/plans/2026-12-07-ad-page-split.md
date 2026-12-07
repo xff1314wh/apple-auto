@@ -358,3 +358,27 @@ git push origin HEAD
 任一步测试转红，`git checkout -- tasks/录制任务/广告咨询.py` 回滚该任务的全部改动，不要带着红灯往前走。
 
 `tasks/录制任务/` 在 `.gitignore` 里，所有提交必须带 `-f`。
+
+---
+
+## 执行记录（2026-12-07，已落地）
+
+与计划的偏离：
+- 测试框架用**标准库 unittest**，不装 pytest（保持环境不动）。
+- Task 4 / Task 5 合并为一次验证 + 一次文档提交。
+
+提交序列：
+| commit | 内容 |
+|---|---|
+| ab961ea | 回归基线：4 张真实截图夹具 + 10 条断言 + tools/dump_fixtures.py |
+| 08ce2a1 | 词表收敛到 ad_vocab.py（25 常量） |
+| 7f8bef9 | 判定层拆到 ad_page.py（26 函数，6 处 I/O 改 provider） |
+| 8532844 | 结构说明改为五层 |
+
+验证结果：
+- unittest 14 条全绿，0.15s，不依赖真机。
+- ad_page 模块级 import 只有 `re` 和 `ad_vocab`；无 sleep / 截图 / open。
+- 新旧代码在 18 组输入（4 张截图 × 3 种胶囊文案 + 2 组合成 source 轨）上输出逐字段相等。
+- 真机只读冒烟：items=9 / nodes=99 / zone 读得到，classify 与 identify 正常返回。
+- 可达性：主文件 98 个函数全可达，无死函数、无死常量。
+- 行数：广告咨询.py 3434 → 2916；ad_page.py 545；ad_vocab.py 116。
