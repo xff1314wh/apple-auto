@@ -2813,28 +2813,41 @@ def run_ad(round_no):
             handle_block(caps["blocked"], page)
             continue
 
-        # —— 处置优先级：咨询 > 表单 > 列表进详情 > 等倒计时 > 浏览 > unknown ——
-        # 一条广告只做一个"处置动作"：做完就 return "done"，由 exit_round 收尾
-        # （等完倒计时 → 领取 → 换条）。以前是 consult 做完 continue、下一页 list 再点
-        # 详情、再下一页又填表，同一条广告挨个做一遍——页面越点越乱，预算全耗在跳转上。
-        # 列表点详情只是"找表单"的导航，不算处置动作，可以继续往下走。
+        # —— 转化（重点）：咨询 > 留资。两个都做，各限一次 ——
+        # 同一页两者都成立时先走咨询：落地页常把「咨询」做成右浮球/底部按钮，
+        # 而表单只是同一页里的手机号框；先填表会把咨询入口一起带走（页面跳走后
+        # 回来已是别的页），咨询这一步就永远做不成。
+        # 预算不够就整条跳过，不做半截；剩下的时间留给等倒计时和领取，保证链不断
         if caps["consult"] and ad["consult"] < MAX_CONSULT:
             if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
                 if do_consult(page):
                     ad["consult"] += 1   # 真进会话/发过话术才算做过
-                else:
-                    log("  咨询没做成，本条不再接着找表单，收尾换条")
-                return "done"
-            log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
-            return "done"
+                    return_to_chain(ad)
+                # 咨询没做成：点「在线咨询」常落到商户聚合列表页 / 空页。
+                # 以前无条件退回，等于把这条广告白扔；留在页上重判，
+                # 列表页会走 tap_in_aggregate 进商户详情，那儿才是留资表单的门。
+                # 失败不扣配额（否则第 2 步就被判「转化已做过」直接扔回链）；连错两次才放过
+                ad["consult_try"] = ad.get("consult_try", 0) + 1
+                if ad["consult_try"] >= 2:
+                    ad["consult"] = MAX_CONSULT
+                    log("  咨询入口连点两次没进会话，本条放弃咨询")
+                continue
+            else:
+                log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
+                if not return_to_chain(ad):
+                    return "done"
+            continue
 
         if caps["form"] and ad["form"] < MAX_FORM:
             if left() >= FORM_BUDGET + RESERVE_BUDGET:
                 ad["form"] += 1
                 do_form(page)
-                return "done"
-            log(f"  留资页：剩余 {left():.0f}s 不够填表，跳过，保链优先")
-            return "done"
+                return_to_chain(ad)
+            else:
+                log(f"  留资页：剩余 {left():.0f}s 不够填表，跳过，保链优先")
+                if not return_to_chain(ad):
+                    return "done"
+            continue
 
         if caps["video"]:
             if not ad["waited"]:

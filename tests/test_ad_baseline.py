@@ -351,39 +351,6 @@ class RunAdStatusTest(unittest.TestCase):
         ad.AD_BUDGET = 0.0
         self.assertEqual(ad.run_ad(1), "timeout")
 
-    def _page_stub(self, ad, items, nodes=None):
-        ad.observe = lambda **k: {"items": items, "nodes": nodes or [], "ocr": "",
-                                  "src": "", "platform": "ks", "bundle": "nebula"}
-
-    def test_consult_action_ends_round(self):
-        """页面有咨询入口：做完咨询就收尾，不再接着找表单。"""
-        ad = self._ad()
-        ad.grant_system_alert = lambda i: None
-        ad._resume_play = lambda i: False
-        ad.open_popup_main = lambda i: False
-        ad.GUARD = type("G", (), {"check_and_handle": staticmethod(lambda *a: None)})
-        self._page_stub(ad, [H.Item("咨询", (380, 800))])
-        calls = []
-        ad.do_consult = lambda page: calls.append("consult") or False
-        ad.do_form = lambda page: calls.append("form") or True
-        self.assertEqual(ad.run_ad(1), "done")
-        self.assertEqual(calls, ["consult"], "做完咨询就收尾，不能再走表单")
-
-    def test_form_action_ends_round(self):
-        ad = self._ad()
-        ad.grant_system_alert = lambda i: None
-        ad._resume_play = lambda i: False
-        ad.open_popup_main = lambda i: False
-        ad.GUARD = type("G", (), {"check_and_handle": staticmethod(lambda *a: None)})
-        nodes = [{"type": "XCUIElementTypeTextField", "name": "手机号",
-                  "value": "", "placeholder": "请输入手机号"}]
-        self._page_stub(ad, [H.Item("请填写联系方式", (200, 600))], nodes)
-        calls = []
-        ad.do_consult = lambda page: calls.append("consult") or True
-        ad.do_form = lambda page: calls.append("form") or True
-        self.assertEqual(ad.run_ad(1), "done")
-        self.assertEqual(calls, ["form"])
-
     def test_no_action_ends_with_done(self):
         """认不出的页连续两次 → 返回 done，把换条留给 exit_round。"""
         ad = self._ad()
