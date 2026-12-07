@@ -2926,7 +2926,16 @@ def next_ad():
             return
         if not _looks_like_player(items):
             # 收益页 / 任务中心这类页也会走到这里，盲目点顶部会点出别的页面
-            log("  当前页不像播放页，不做顶部候选位尝试")
+            log("  当前页不像播放页，先退回播放页再切条")
+            if close_ad():
+                _it2 = shot_items()
+                _cap2 = _capsule_item(_it2)
+                if _cap2 is not None:
+                    _x2, _y2 = _capsule_close_pos(_cap2)
+                    quick.tap2(int(_x2), int(_y2))
+                    time.sleep(POST_OPEN)
+                    return
+            log("  退回来也没有胶囊，本轮不切条")
             return
         log("  没识别到倒计时胶囊（多半被视频大字挡住），按顶部候选位试关")
         _capsule_tap_fallback(items)
@@ -3490,7 +3499,12 @@ def run_ad(round_no):
 
         if caps["blocked"]:
             if caps["blocked"] in ("pay", "goods"):
-                log(f"  {caps['blocked']} 页：不点任何内容，等倒计时后下一条")
+                log(f"  {caps['blocked']} 页：不点任何内容，先退回播放页再等倒计时")
+                # 团购/收银台是 H5 里的一层：不先退出去，倒计时胶囊永远读不到，
+                # 等满超时再 next_ad 也是空转，下一轮还是同一条广告（看着就是死循环）。
+                if not close_ad():
+                    log("  退不回播放页，本轮结束，留给下一轮重试")
+                    return
                 wait_countdown()
                 next_ad()
                 return
