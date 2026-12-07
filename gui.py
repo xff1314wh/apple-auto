@@ -93,15 +93,6 @@ OPERATIONS = [
     },
     {
         "group": "通用",
-        "name": "截图到剪贴板",
-        "desc": "截一张手机当前屏幕，直接放进电脑剪贴板，不生成文件；到微信、飞书、画图里 Ctrl+V 就能用。",
-        "fields": [],
-        "cmd": lambda v: [PY, CLIP],
-        "hint": "截图是 828x1792 像素，像素除以 2 就是点击坐标。"
-                "要留档再从聊天窗口另存，这个动作不会在 data\\shots 下写文件。",
-    },
-    {
-        "group": "通用",
         "name": "动作录制（镜像点选）",
         "desc": "左边弹出手机实时画面，你对着它点，点哪就点到手机上哪，同时把动作记成脚本。",
         "fields": [],
@@ -1233,7 +1224,9 @@ class App:
             side="left", padx=(6, 0))
         _sep()
         # 设备维护
-        ttk.Button(tool_bar, text="检查连接", command=self._check).pack(side="left")
+        ttk.Button(tool_bar, text="截图到剪贴板", command=self._clip).pack(side="left")
+        ttk.Button(tool_bar, text="检查连接", command=self._check).pack(
+            side="left", padx=(6, 0))
         self.btn_refresh_dev = ttk.Button(
             tool_bar, text="刷新连接", command=self._refresh_devices)
         self.btn_refresh_dev.pack(side="left", padx=(6, 0))
@@ -1791,6 +1784,32 @@ class App:
                 return
         self._log("AI 兜底启动超时；未连上时脚本遇 unknown 会降级兜底退出")
         self.status.configure(text="AI 兜底：未启动", foreground="#c0392b")
+
+    def _clip(self):
+        """截图到剪贴板：走独立进程，不排任务队列、不看占用状态。
+
+        任务正在跑也能随时点：这里既不抢 Runner，也不等当前手机空闲，
+        只是让 clip.py 自己抓一帧塞进 Windows 剪贴板。
+        """
+        self._log("\n>>> 通用 / 截图到剪贴板", self.slot)
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+        env.update({k: str(v) for k, v in self._dev_env().items()})
+        creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.Popen(
+                [PY, CLIP], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                env=env, text=True, encoding="utf-8", errors="replace",
+                creationflags=creation)
+        except Exception as e:
+            self._log(f"截图失败：{e}", self.slot)
+            return
+
+        def _pump():
+            for line in proc.stdout:
+                self._log(line.rstrip(), self.slot)
+            proc.wait()
+
+        threading.Thread(target=_pump, daemon=True).start()
 
     def _check(self):
         if self.runner.running():
