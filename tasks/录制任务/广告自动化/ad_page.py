@@ -173,7 +173,8 @@ def _form_structure(items, nodes):
     返回 {信号: 值}；editable 为屏内可编辑控件数量，其余为布尔命中。
     """
     struct = {"editable": 0, "label_pair": False, "agreement": False,
-              "option_row": False, "ocr_hint": False}
+              "option_row": False, "ocr_hint": False, "required_label": False,
+              "ocr_row": False, "contact_hint": False}
     vis = [n for n in (nodes or []) if _node_visible(n) and _onscreen(n.get("center"))]
 
     editables = [n for n in vis if n["type"] in _EDITABLE_TYPES]
@@ -208,11 +209,44 @@ def _form_structure(items, nodes):
     if any(len(r) >= 2 for r in rows.values()):
         struct["option_row"] = True
 
-    # OCR 兜底：封闭 WebView 抓不到 source 时，占位提示 / 联系方式文案也算结构证据
+    # OCR 兜底：封闭 WebView 抓不到 source 时，靠文字排布认表单
     ocr_text = " ".join((it.text or "") for it in items or [])
     if any(k in ocr_text for k in ("请输入", "手机号")):
         struct["ocr_hint"] = True
+
+    # 必填字段标签：留资表单字段几乎都带 * 前缀（*意向城市 / *您的年龄）
+    stars = [it for it in (items or []) if (it.text or "").strip().startswith(("*", "＊"))]
+    if len(stars) >= 2:
+        struct["required_label"] = True
+
+    # 成行选项组：同一行 ≥2 个短文本（300度以内 / 301-600度 / 601-1200度）
+    struct["ocr_row"] = len(_ocr_rows(items)) >= 1
+
+    # 留资文案：落地页才有的话术，商户页 / 列表页不会出现
+    if any(k in ocr_text for k in ("预约后商户", "仅商户可见", "联系方式仅")):
+        struct["contact_hint"] = True
     return struct
+
+
+_ROW_NOISE = ("￥", "¥", "km", "公里", "评分", "★", "分", "已售", "人均", "预约")
+
+
+def _ocr_rows(items):
+    """同一行 ≥2 个短文本 = 一组并排选项（含数字档位那种）。
+
+    商户卡片的 ★4.4 / 11.7km / ￥1 也是成行，但都带 _ROW_NOISE 里的符号，先剔掉。
+    """
+    rows = {}
+    for it in items or []:
+        t = (it.text or "").strip()
+        if not t or len(t) > 12:
+            continue
+        if any(w in t for w in _ROW_NOISE):
+            continue
+        if re.match(r"^[\d.,%]+$", t):
+            continue
+        rows.setdefault(int(it.center[1] // 12), []).append(it)
+    return [r for r in rows.values() if len(r) >= 2]
 
 
 def _listish(items, nodes):
@@ -240,11 +274,26 @@ def is_lead_form(items, nodes):
     # 单输入框 + 明确字段标签对：旧基线口径保留（标签证据本身足以认定表单）
     if struct["label_pair"] and struct["editable"] >= 1:
         return True
+    # 必填标签 + 成行选项组：表单上半屏（手机号 / 提交按钮还在下面没滚到）
+    if struct["required_label"] and (struct["ocr_row"] or struct["option_row"]):
+        return True
     if _submit_cta(items, nodes) is not None and any(
             [struct["label_pair"], struct["agreement"], struct["option_row"],
              struct["ocr_hint"], struct["editable"] >= 1]):
         return True
     return False
+
+
+def is_lead_landing(items, nodes):
+    """留资落地页（类型判定用）：能填的表单，或有表单必填结构 / 留资文案的落地页。
+
+    和 is_lead_form 的区别：这个回答"这页是不是留资页"，is_lead_form 回答
+    "这一帧真的能填吗"。填不填一律只认 is_lead_form，不再靠类型猜。
+    """
+    if is_lead_form(items, nodes):
+        return True
+    struct = _form_structure(items, nodes)
+    return bool(struct["required_label"] or struct["contact_hint"])
 
 
 def _is_lead_form(nodes, items):
@@ -558,7 +607,7 @@ def classify(items, nodes=None):
             return "player"
     # 先看是不是能填的单页留资表单：商户聚合列表页底部常挂「手机号 + 提交」，这种要填表，
     # 不能再按 aggregate 跳过（否则页面明明有输入框却什么都不做）。
-    if _is_lead_form(nodes, items) or hit(items, _LEAD_WORDS) or _source_hit(nodes, _LEAD_WORDS):
+    if is_lead_landing(items, nodes):
         return "lead"
     # 一屏挂多个卡片入口（去看看 / 查看详情 / 了解更多）才是列表页；
     # 只有单个入口的是某张卡片的详情页，往下走按咨询 / 表单判。

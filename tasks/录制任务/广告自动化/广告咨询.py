@@ -2582,7 +2582,7 @@ def do_consult(page):
         time.sleep(0.9)
         after = shot_items()
         k = classify(after, [])
-        if k == "lead":
+        if k == "lead" and is_lead_form(after, []):
             return do_form(None)
         if k == "chat" or _in_chat(after):
             return handle_chat()
@@ -2626,7 +2626,7 @@ def do_consult(page):
         after = shot_items()
         k = classify(after, [])
     log(f"  点开后判为 {k}")
-    if k == "lead":
+    if k == "lead" and is_lead_form(after, []):
         return do_form(None)
     if k == "chat":
         return handle_chat()
@@ -2634,16 +2634,11 @@ def do_consult(page):
 
 
 def do_form(page):
-    """留资表单：新帧二次复核通过后再按字段语义填，提交到即退。
+    """留资表单：按字段语义填，提交到即退。
 
-    进表前重新抓一帧 OCR + source 跑共识裁决；非表单页（落地页裸咨询 CTA、
-    商户列表、筛选条）直接返回 False，不调 handle_lead、不产生任何点击。
+    表单判定只在进表前做一次（identify 的 caps["form"] / do_consult 的 is_lead_form），
+    这里不再复核，避免"判了又否"导致白跑一屏。
     """
-    time.sleep(0.5)
-    fresh_items, fresh_nodes = shot_items(), _xml_nodes()
-    if not is_lead_form(fresh_items, fresh_nodes):
-        log("  非表单页，跳过填表")
-        return False
     log("  留资表单：按字段语义填")
     t = time.time()
     ok = handle_lead()

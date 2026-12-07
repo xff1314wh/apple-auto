@@ -82,6 +82,23 @@ class LeadVerdictTest(unittest.TestCase):
         nodes = [self._tf("手机号", (207, 400)), self._tf("姓名", (207, 500))]
         self.assertTrue(self.ad.is_lead_form([], nodes))
 
+    def test_required_labels_with_option_rows_is_form(self):
+        """近视矫正页上半屏：三个 *必填标签 + 成行档位，没有输入框也没提交按钮。"""
+        items = [H.Item("*意向城市", (49, 617)), H.Item("杭州市", (350, 617)),
+                 H.Item("*您目前近视度数", (100, 661)),
+                 H.Item("300度以内", (92, 716)), H.Item("301-600度", (208, 716)),
+                 H.Item("601-1200度", (323, 716)),
+                 H.Item("*您的年龄", (86, 812)),
+                 H.Item("18-25岁", (75, 864)), H.Item("26-35岁", (207, 864)),
+                 H.Item("36-50岁", (323, 864))]
+        self.assertTrue(self.ad.is_lead_form(items, []))
+
+    def test_merchant_noise_rows_not_form(self):
+        """商户卡片的 ★4.4 / 11.7km / ￥1 也成行，但没星号必填标签，不算表单。"""
+        items = [H.Item("★4.4", (60, 500)), H.Item("11.7km", (200, 500)),
+                 H.Item("￥1", (330, 500)), H.Item("龙格亲子游泳", (150, 300))]
+        self.assertFalse(self.ad.is_lead_form(items, []))
+
     def test_ocr_point_box_does_not_crash(self):
         """真机 box 是四个点 [[x,y],...]：判宽不能拿两点相减。"""
         box = [[27.0, 745.0], [387.0, 745.0], [387.0, 775.0], [27.0, 775.0]]
@@ -91,27 +108,18 @@ class LeadVerdictTest(unittest.TestCase):
         self.assertEqual(self.ad._box_width(box), 360.0)
 
 
-class DoFormGateTest(unittest.TestCase):
-    """do_form 新帧二次复核：非表单页不进 handle_lead。"""
+class DoFormTest(unittest.TestCase):
+    """do_form 不再二次复核：判定一次为准，进表就直接填。"""
 
-    def test_bails_on_non_lead_fresh_frame(self):
+    def test_calls_handle_lead_without_recheck(self):
         ad = H.load_main()
         ad.log = lambda *a, **k: None
-        ad.shot_items = lambda: [H.Item("免费预约", (207, 760))]
-        ad._xml_nodes = lambda: []
         called = []
         ad.handle_lead = lambda: called.append(1) or True
-        self.assertFalse(ad.do_form(None))
-        self.assertEqual(called, [], "非表单页不允许进入填表")
-
-    def test_enters_when_verdict_passes(self):
-        ad = H.load_main()
-        ad.log = lambda *a, **k: None
-        ad.shot_items = lambda: [H.Item("请输入您的手机号", (207, 500)),
-                                 H.Item("获取1v1定制方案", (207, 760))]
+        ad.shot_items = lambda settle=True: []
         ad._xml_nodes = lambda: []
-        ad.handle_lead = lambda: True
         self.assertTrue(ad.do_form(None))
+        self.assertEqual(called, [1], "进表后直接填，不再抓帧重判")
 
 
 class LeadFillGuardTest(unittest.TestCase):
