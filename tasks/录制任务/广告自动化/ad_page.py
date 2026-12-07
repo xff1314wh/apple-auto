@@ -713,9 +713,12 @@ def identify(page):
     # 不再单凭一个隐藏输入框 + 词表命中就放行。
     if is_lead_form(items, nodes):
         caps["form"] = True
-    if hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS):
-        caps["consult"] = True        # 已经在会话里，按咨询处置
-        caps["video"] = False         # 会话页没有倒计时，别在这儿等
+    # 「客服在线为您服务 / 在线客服」这类话术，播放页底部的广告组件也常挂。
+    # 只有没读出任何播放信号（胶囊 / 倒计时 / 播放页样貌）时才认定为会话页；
+    # 否则会把播放页判成「video=0、consult=1」，run_ad 每步都去"忽略已做过的入口"，
+    # 页面一次都不动，3 次触发防死循环直接收工。
+    if (hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS)) and not caps["video"]:
+        caps["consult"] = True        # 真在会话里，按咨询处置
     elif hit(items, CONSULT_ONLY, skip_titles=True):
         caps["consult"] = True
     # 与 classify 的 aggregate 判定保持一致（>=1）：只有一张卡片的详情入口也是列表页，

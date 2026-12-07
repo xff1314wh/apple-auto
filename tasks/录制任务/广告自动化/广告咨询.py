@@ -2972,7 +2972,10 @@ def run_ad(round_no):
 
         # 转化已经做完，页面上只剩残留的咨询 / 表单入口：不要浏览 ——
         # 上下滑会把已经回到的播放页滑走，这条广告就白看了。直接回链等倒计时。
-        if caps["consult"] or caps["form"]:
+        # 已经在播放页（胶囊/倒计时在）时不要回链：close_ad 一眼就判"已在播放页"
+        # 直接 return，页面一步没动，连着 3 步就是"同一页面连续没变化"收工。
+        # 交给下面的 video 分支正常等倒计时 / 领金币。
+        if (caps["consult"] or caps["form"]) and not caps["video"]:
             log("  转化已做过，剩余入口忽略，直接回链")
             if not return_to_chain(ad):
                 return "done"

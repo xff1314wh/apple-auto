@@ -45,6 +45,23 @@ class BaselineTest(unittest.TestCase):
     def test_landing_is_lead(self):
         self._check("landing")
 
+    def test_player_with_service_copy_keeps_video(self):
+        """播放页底部挂「客服在线为您服务」不能把 video 掐成 False。
+
+        真机第 5/6 步日志是 video=0 consult=1 却停在播放页，导致每步空回链，
+        3 次判定「同一页面连续没变化」收工。
+        """
+        items = [H.Item("5s后可领取327金币", (110, 100)),
+                 H.Item("奶茶外卖", (250, 120)),
+                 H.Item("客服在线为您服务", (207, 620))]
+        caps = self.ad.identify({"items": items, "nodes": []})
+        self.assertTrue(caps["video"], "有倒计时胶囊就是播放页")
+        # 这行文案是广告组件的说明文字，不是按钮：判成 consult 会去点它白耗一步
+        self.assertFalse(caps["consult"])
+        # 真按钮（免费预约 / 立即咨询）仍要算咨询入口
+        items2 = items + [H.Item("免费预约", (330, 800))]
+        self.assertTrue(self.ad.identify({"items": items2, "nodes": []})["consult"])
+
     def test_meituan_lead_has_consult(self):
         """表单和咨询同页时，咨询能力必须成立（否则整条广告只能填表）。"""
         p = self.pages["meituan_lead"]
