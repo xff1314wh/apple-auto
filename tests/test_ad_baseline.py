@@ -1,0 +1,94 @@
+# -*- coding: utf-8 -*-
+"""判定层回归基线：4 张真实截图的行为必须与拆分前完全一致。
+
+快照来源：tools/dump_fixtures.py 在重构前的生产代码上生成。
+这里断言的是"行为不变"，不是"行为正确"——正确性由真机与 patch 历史保证。
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _helper as H
+
+
+class BaselineTest(unittest.TestCase):
+    """每页的 classify 类型与 identify 能力集都要与快照逐字段相等。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ad = H.load_main()
+        cls.pages = H.load_pages()
+
+    def _check(self, name):
+        p = self.pages[name]
+        self.assertEqual(self.ad.classify(p["items"], []), p["expect_type"],
+                         "%s: classify 结果变了" % name)
+        self.assertEqual(self.ad.identify({"items": p["items"], "nodes": []}),
+                         p["expect_caps"], "%s: identify 能力集变了" % name)
+
+    def test_groupon_is_goods(self):
+        self._check("groupon")
+
+    def test_chat_is_consult(self):
+        self._check("chat")
+
+    def test_location_popup_page(self):
+        self._check("location")
+
+    def test_landing_is_lead(self):
+        self._check("landing")
+
+
+class PureFuncTest(unittest.TestCase):
+    """不依赖截图的纯函数，固定几条边界。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ad = H.load_main()
+
+    def test_capsule_pending(self):
+        self.assertTrue(self.ad._capsule_pending("20s后可领取765金币"))
+        self.assertTrue(self.ad._capsule_pending("16s后领取观看福利"))
+        self.assertFalse(self.ad._capsule_pending("已成功领取1073金币"))
+        # 空串不含「成功领取」，按"还在倒计时"处理（调用方另有 _is_capsule_text 先筛）
+        self.assertTrue(self.ad._capsule_pending(""))
+
+    def test_is_capsule_text(self):
+        self.assertTrue(self.ad._is_capsule_text("17s后可领取1875金币"))
+        self.assertTrue(self.ad._is_capsule_text("5s后可领取福利"))
+        self.assertTrue(self.ad._is_capsule_text("已成功领取福利"))
+        self.assertFalse(self.ad._is_capsule_text("视频 12s"))
+        self.assertFalse(self.ad._is_capsule_text(""))
+
+    def test_hit_skip_titles(self):
+        items = [H.Item("立即预约-免费咨询", (200, 200)),
+                 H.Item("咨询", (380, 800))]
+        self.assertIs(self.ad.hit(items, ["立即预约"]), items[0])
+        self.assertIs(self.ad.hit(items, ["立即预约", "咨询"], skip_titles=True), items[1])
+
+    def test_source_hit(self):
+        nodes = [{"type": "XCUIElementTypeButton", "name": "立即抢购",
+                  "value": "", "placeholder": ""}]
+        self.assertIsNotNone(self.ad._source_hit(nodes, ["立即抢购"]))
+        self.assertIsNone(self.ad._source_hit([], ["立即抢购"]))
+        self.assertIsNone(self.ad._source_hit(nodes, ["立即支付"]))
+
+    def test_lead_form_needs_textfield(self):
+        nodes = [{"type": "XCUIElementTypeStaticText", "name": "请输入手机号",
+                  "value": "", "placeholder": ""}]
+        self.assertFalse(self.ad._is_lead_form(nodes, []))
+        nodes.append({"type": "XCUIElementTypeTextField", "name": "手机号",
+                      "value": "", "placeholder": "请输入手机号"})
+        self.assertTrue(self.ad._is_lead_form(nodes, []))
+
+    def test_locate_welfare(self):
+        items = [H.Item("看广告得金币", (120, 300)),
+                 H.Item("领福利", (360, 302)),
+                 H.Item("去观看", (360, 500))]
+        self.assertEqual(self.ad.locate_welfare(items), (360, 302))
+        self.assertIsNone(self.ad.locate_welfare([H.Item("任务中心", (200, 60))]))
+
+
+if __name__ == "__main__":
+    unittest.main()
