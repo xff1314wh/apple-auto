@@ -1495,24 +1495,38 @@ def handle_lead():
 
 
 
-def browse_in_place(swipes=None, quiet=False, pause=0.0):
+def browse_in_place(swipes=None, quiet=False, pause=0.0, max_seconds=5.0):
     """兜底拟人：上滑一下、下滑回一点，不拨号 / 不留资 / 不点任何按钮。
 
     先上滑再下滑是为了避开 H5 的下拉刷新：页顶再往下拉会整页 reload，
     上滑一次之后页面已离开顶部，回滑就只是往回滚。
 
+    整段动作有硬上限（默认 5 秒）：每条广告的预算是固定的，拟人只是"看起来像人"，
+    不能把等倒计时和领取的时间吃掉；超时就停在原地，由上层立刻退页。
+
     :param swipes: 滑几轮（一轮=上滑+下滑），默认 BROWSE_SWIPES
     :param quiet: 不打印「无咨询入口」那句（聚合页 / 商品页自己有说法）
     :param pause: 每个动作之间的停顿秒数，0 表示不额外等（拟人节奏用）
+    :param max_seconds: 整段动作的时间上限（秒）
     """
     n = swipes if swipes is not None else BROWSE_SWIPES
+    t0 = time.time()
+
+    def _budget():
+        """剩余可用秒数。"""
+        return max_seconds - (time.time() - t0)
+
     for i in range(n):
+        if _budget() <= 0:
+            break
         quick.swipe2(207, 640, 207, 300, 280)
         if pause:
-            time.sleep(pause)
+            time.sleep(min(pause, max(0.0, _budget())))
+        if _budget() <= 0:
+            break
         quick.swipe2(207, 300, 207, 560, 240)
         if pause and i < n - 1:
-            time.sleep(pause)
+            time.sleep(min(pause, max(0.0, _budget())))
     if not quiet:
         log("  无咨询入口：已滑动浏览，准备返回")
 
@@ -2699,7 +2713,8 @@ def run_ad(round_no):
                 if caps["blocked"] == "goods":
                     # 商品 / 团购页也当"看一眼"：上下滑两轮，节奏放慢，只滑不点。
                     # 页面上全是「立即抢购」「加入购物车」，任何点击都可能是下单。
-                    browse_in_place(swipes=2, quiet=True, pause=0.35)
+                    browse_in_place(swipes=2, quiet=True, pause=0.3,
+                                    max_seconds=5.0)
                     log("  goods 页：只滑动浏览，不点任何按钮，随后退回播放页")
                 else:
                     log("  pay 页：不点任何内容，先退回播放页再等倒计时")

@@ -154,22 +154,39 @@ class ConversionPriorityTest(unittest.TestCase):
 
 
 class BrowseInPlaceTest(unittest.TestCase):
-    """goods 页拟人浏览：只滑不点，先上滑再回滑（避开 H5 下拉刷新）。"""
+    """goods 页拟人浏览：只滑不点；整段动作有硬时间上限。"""
 
-    def test_swipes_alternate_without_taps(self):
-        ad = H.load_main()
+    def _fake(self, ad, per_swipe=0.28, fail_on_tap=True):
         calls = []
+        clock = {"t": 0.0}
 
         class FakeQuick:
             @staticmethod
             def swipe2(x1, y1, x2, y2, dur):
                 calls.append((x1, y1, x2, y2, dur))
+                clock["t"] += per_swipe
 
             @staticmethod
             def tap2(*a, **k):
-                raise AssertionError("拟人浏览不许点击")
+                if fail_on_tap:
+                    raise AssertionError("拟人浏览不许点击")
+
+        class FakeTime:
+            @staticmethod
+            def time():
+                return clock["t"]
+
+            @staticmethod
+            def sleep(s):
+                clock["t"] += s
 
         ad.quick = FakeQuick
+        ad.time = FakeTime
+        return calls, clock
+
+    def test_swipes_alternate_without_taps(self):
+        ad = H.load_main()
+        calls, _ = self._fake(ad)
         ad.browse_in_place(swipes=2, quiet=True, pause=0)
 
         self.assertEqual(len(calls), 4, "2 轮 = 上滑 + 回滑各 2 次")
@@ -178,13 +195,27 @@ class BrowseInPlaceTest(unittest.TestCase):
         for c in calls:
             self.assertEqual(c[0], c[2], "只在竖直方向滑，不横划")
 
-    def test_pause_param_exists(self):
+    def test_default_budget_is_5s(self):
         import inspect
         ad = H.load_main()
         sig = inspect.signature(ad.browse_in_place)
-        self.assertIn("pause", sig.parameters)
+        self.assertEqual(sig.parameters["max_seconds"].default, 5.0)
         self.assertEqual(sig.parameters["pause"].default, 0.0,
                          "默认不等待，别拖慢填表路径")
+
+    def test_budget_stops_actions(self):
+        ad = H.load_main()
+        calls, clock = self._fake(ad, per_swipe=0.28)
+        ad.browse_in_place(swipes=5, quiet=True, pause=0.3, max_seconds=1.0)
+        # 一次滑动可能越过上限，但最多再多做一下就会停
+        self.assertLessEqual(len(calls), 2, "超预算后不许继续滑")
+        self.assertLessEqual(clock["t"], 1.0 + 0.3 + 1e-6)
+
+    def test_zero_budget_does_nothing(self):
+        ad = H.load_main()
+        calls, _ = self._fake(ad)
+        ad.browse_in_place(swipes=2, quiet=True, pause=0.3, max_seconds=0.0)
+        self.assertEqual(calls, [])
 
 if __name__ == "__main__":
     unittest.main()
