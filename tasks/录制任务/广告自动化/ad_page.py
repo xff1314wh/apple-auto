@@ -713,18 +713,27 @@ def identify(page):
     # 不再单凭一个隐藏输入框 + 词表命中就放行。
     if is_lead_form(items, nodes):
         caps["form"] = True
-    # 「客服在线为您服务 / 在线客服」这类话术，播放页底部的广告组件也常挂。
-    # 只有没读出任何播放信号（胶囊 / 倒计时 / 播放页样貌）时才认定为会话页；
-    # 否则会把播放页判成「video=0、consult=1」，run_ad 每步都去"忽略已做过的入口"，
-    # 页面一次都不动，3 次触发防死循环直接收工。
-    if (hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS)) and not caps["video"]:
+    # 区分「真在会话页」和「播放页挂着客服文案」，只看顶部胶囊是不是还在倒计时：
+    #   播放页：「17s后可领取」→ 在倒计时，客服文案只是广告组件说明，不算会话
+    #   会话页：顶部只剩「已成功领取189金币」残留，输入框写着「输入消息」
+    # 美团商家会话页底部还有一排「查看详情」，以前会被判成 list 再点进详情页。
+    cap_item = _capsule_item(items)
+    counting = cap_item is not None and _capsule_pending(cap_item.text)
+    _chat = hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS)
+    is_chat_page = False
+    if _chat and not counting:
         caps["consult"] = True        # 真在会话里，按咨询处置
+        caps["video"] = False         # 那句「已成功领取」是上一条的残留，别在这儿等倒计时
+        is_chat_page = True
     elif hit(items, CONSULT_ONLY, skip_titles=True):
+        # 「免费预约 / 立即咨询」是真按钮，播放页上也算咨询入口
         caps["consult"] = True
     # 与 classify 的 aggregate 判定保持一致（>=1）：只有一张卡片的详情入口也是列表页，
     # 卡在 >=2 会把「点咨询后进的商户列表页」判成无动作，直接白退，
     # 商户详情页里那张留资表单就永远点不到。
+    # 会话页底部也有「查看详情」快捷按钮，不能据此判列表页；
+    # 落地页上的「免费预约」虽然算咨询，但它仍是列表/详情页，照样判 list
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1 \
-            and not caps["form"]:
+            and not caps["form"] and not is_chat_page:
         caps["list"] = True
     return caps

@@ -1865,6 +1865,26 @@ def _back_to_ks():
     return False
 
 
+def _residual_landing(items, zone_text=""):
+    """顶部只剩「已成功领取」残留 + 落地页 CTA → 人还在落地页，不是播放页。
+
+    美团 / 点评系落地页会一直挂着上一条的结算胶囊（「已成功领取189金币」），
+    以前 close_ad 见胶囊就 return True，一步都没退，整轮卡在落地页上点不动。
+    真正的结算态广告页没有「免费预约 / 查看详情」这种转化按钮，所以用 CTA 区分。
+
+    :param zone_text: 顶部条单独 OCR 出来的胶囊文案，传空则只看整帧
+    """
+    if zone_text and _capsule_pending(zone_text):
+        return False                      # 还在倒计时，铁定播放页
+    cap = _capsule_item(items)
+    if cap is not None and _capsule_pending(cap.text):
+        return False
+    if cap is None and not zone_text:
+        return False                      # 压根没有胶囊，不归这条管
+    return (hit(items, CONSULT_ONLY, skip_titles=True) is not None
+            or hit(items, _DETAIL_ENDS) is not None)
+
+
 def close_ad(max_layers=8):
     """退出落地页 / 聊天窗 / 第三方页，退到播放页或任务中心为止。
 
@@ -1901,20 +1921,26 @@ def close_ad(max_layers=8):
                 return False
             continue
 
-        # 一帧就能认的终止条件
-        if _on_player(items) or _on_center(items):
+        # 一帧就能认的终止条件（残留胶囊 + 落地页 CTA 时不算，继续退）
+        if (_on_player(items) or _on_center(items)) and not _residual_landing(items):
             log("  已在播放页 / 任务中心，停止继续返回")
             return True
 
         # 胶囊被视频大字压住时整帧读不到，裁顶部条单独认一次（0.4 秒，不是 source 的 10 秒）
         zone = _capsule_zone_text()
-        if _is_capsule_text(zone):
+        # 「已成功领取189金币」在美团商家会话页顶部也挂着。只看胶囊会把会话页当播放页，
+        # close_ad 立刻 return True，一步都没退（真机实测）。会话特征优先。
+        if _is_capsule_text(zone) and not hit(items, _CHAT_WORDS) \
+                and not _residual_landing(items, zone):
             log(f"  顶部胶囊在（{zone[:16]}）→ 已在播放页，停止继续返回")
             return True
 
         # 结算态广告页：胶囊已经是「已成功领取」，或已弹「再看1个」。
         # 这也是广告链上的页，继续退就掉到任务中心，倒计时白看。
-        if hit(items, ["已成功领取", "再看1个", "领取奖励"]) is not None:
+        # 会话页 / 落地页顶部都有「已成功领取」，只有真的没有其他入口才算结算态广告页
+        if hit(items, ["已成功领取", "再看1个", "领取奖励"]) is not None \
+                and not hit(items, _CHAT_WORDS) \
+                and not _residual_landing(items):
             log("  页面是结算态广告页，停止继续返回")
             return True
 
@@ -1961,7 +1987,9 @@ def close_ad(max_layers=8):
             return True
         if "领福利" in blob and "看广告得金币" in blob:
             return True
-        if _capsule_from_nodes(nodes) is not None:
+        if _capsule_from_nodes(nodes) is not None \
+                and not any(k in blob for k in _CHAT_WORDS) \
+                and not _residual_landing(items):
             if "规则说明" in blob:
                 close_rules(shot_items())
                 continue
@@ -2310,12 +2338,41 @@ def ensure_chain():
         items = shot_items()
     if _on_center(items):
         handle_center()
-    elif _on_player(items) or _is_capsule_text(_capsule_zone_text()):
+    elif _on_player(items) or (_is_capsule_text(_capsule_zone_text())
+                               and not hit(items, _CHAT_WORDS)):
         # 结算态 / 大字压住时整帧 OCR 读不到胶囊，补一次顶部条（0.4 秒），
         # 不补就会白跑一轮 close_ad（实测 4~6 秒）
         return
     else:
         close_ad()
+
+
+def _on_next_ad(timeout=6.0):
+    """确认真的站在下一条广告上（只有两个合法出口能到这）。
+
+    出口1：播放页点胶囊 × / 「领取奖励」→ 切下一条；
+    出口2：任务中心点「观看广告」→ 进下一条。
+    两者成功后的可观测结果一样：离开任务中心，顶部重新挂上**还在倒计时**的胶囊。
+
+    「已成功领取189金币」不算：那是上一条的结算残留，美团商家会话页顶部也挂着它。
+    只看"有没有胶囊"会把会话页判成"已经进下一条"，整轮以为换条成功，实际还在
+    会话里，后面所有点击都落在这一页上（真机实测）。
+
+    :return: True 已进下一条；False 超时没观察到
+    """
+    # 用轮次上限而不是 time.time() 兜底：测试里 time 被换成假时钟时也不会死循环
+    for _ in range(max(1, int(timeout / POLL_GAP) + 2)):
+        items = shot_items()
+        if items and not _is_center(items):
+            cap = _capsule_item(items)
+            if cap is not None and _capsule_pending(cap.text):
+                return True
+            zone = _capsule_zone_text()      # 大字压住整帧时补一次顶部条（0.4s）
+            if _is_capsule_text(zone) and _capsule_pending(zone):
+                return True
+        time.sleep(POLL_GAP)
+    log(f"  {timeout:.0f}s 内没等到下一条广告的倒计时胶囊，判为没换条")
+    return False
 
 
 def next_ad():
@@ -2358,7 +2415,7 @@ def next_ad():
                 log(f"  弹出「再看1个」浮层，点「领取奖励」接下一 {C_WATCH_PROMO_REWARD}")
                 quick.tap2(*C_WATCH_PROMO_REWARD)
                 time.sleep(POST_OPEN + 0.8)
-            return True
+            return _on_next_ad()
         if not _looks_like_player(items):
             # 收益页 / 任务中心这类页也会走到这里，盲目点顶部会点出别的页面
             log("  当前页不像播放页，先退回播放页再切条")
@@ -2369,12 +2426,12 @@ def next_ad():
                     _x2, _y2 = _capsule_close_pos(_cap2)
                     quick.tap2(int(_x2), int(_y2))
                     time.sleep(POST_OPEN)
-                    return True
+                    return _on_next_ad()
             log("  退回来也没有胶囊，本轮不切条")
             return False
         log("  没识别到倒计时胶囊（多半被视频大字挡住），按顶部候选位试关")
         _capsule_tap_fallback(items)
-        return True          # 盲点已尝试，成不成交给下一轮 observe 判
+        return _on_next_ad()  # 盲点已尝试，但必须验到新倒计时胶囊才算换条成功
     x, y = _capsule_close_pos(cap)
     quick.tap2(int(x), int(y))
     time.sleep(POST_OPEN)
@@ -2402,7 +2459,7 @@ def next_ad():
         # 找不到领取按钮就别按固定坐标乱点：商品/收银台页那一带全是可下单区域
         log("  没找到「领取奖励」按钮，跳过领取，不乱点")
     time.sleep(POST_OPEN)
-    return True
+    return _on_next_ad()
 
 
 def _live_promo_alive(items=None, nodes=None):
@@ -2747,7 +2804,9 @@ def exit_round():
         return False
     items = shot_items()
     if _is_center(items):
-        return bool(handle_center())
+        if not handle_center():
+            return False
+        return _on_next_ad()          # 点完「观看广告」必须真的进了播放页才算换条
     wait_countdown()
     return bool(next_ad())
 
@@ -3126,8 +3185,15 @@ def main():
                 continue
             timeouts = 0                     # 这轮正常出结果，超时计数清零
             if status != "advanced" and not exit_round():
-                print(f"第 {rounds} 轮找不到换条出口，收尾退出", flush=True)
-                break
+                print(f"第 {rounds} 轮找不到换条出口，清后台重拉后继续", flush=True)
+                if not hard_recover("换条失败"):
+                    print("重拉失败，收尾退出", flush=True)
+                    break
+                timeouts += 1
+                if timeouts >= MAX_TIMEOUT_RECOVER:
+                    print(f"连续 {timeouts} 轮都换不了条，收尾退出", flush=True)
+                    break
+                continue
             if max_rounds and rounds >= max_rounds:
                 break
             time.sleep(ROUND_GAP)

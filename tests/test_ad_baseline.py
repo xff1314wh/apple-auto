@@ -281,6 +281,8 @@ class NextAdTest(unittest.TestCase):
         seq = list(items_seq)
         ad.shot_items = lambda: seq.pop(0) if seq else []
         ad.log = lambda *a, **k: None
+        # 换条后的"到底有没有进下一条"单独测，这里默认放行
+        ad._on_next_ad = lambda *a, **k: True
 
     def test_returns_false_without_capsule(self):
         ad = H.load_main()
@@ -293,6 +295,14 @@ class NextAdTest(unittest.TestCase):
         self._stub(ad, [[H.Item("已成功领取1073金币", (151, 78))],
                         [H.Item("领取奖励", (208, 515))]], [])
         self.assertIs(ad.next_ad(), True)
+
+    def test_false_when_next_ad_not_verified(self):
+        """点了胶囊但没等到新倒计时胶囊 → 必须返回 False，不能假定换条成功。"""
+        ad = H.load_main()
+        self._stub(ad, [[H.Item("已成功领取1073金币", (151, 78))],
+                        [H.Item("领取奖励", (208, 515))]], [])
+        ad._on_next_ad = lambda *a, **k: False
+        self.assertIs(ad.next_ad(), False)
 
 
 class ExitRoundTest(unittest.TestCase):
@@ -321,8 +331,18 @@ class ExitRoundTest(unittest.TestCase):
         ad.handle_center = lambda *a, **k: self.calls.append("center") or True
         ad.wait_countdown = lambda *a, **k: self.calls.append("wait") or True
         ad.next_ad = lambda *a, **k: self.calls.append("next") or True
+        ad._on_next_ad = lambda *a, **k: True     # 点完「观看广告」已进播放页
         self.assertTrue(ad.exit_round())
         self.assertEqual(self.calls, ["center"])
+
+    def test_center_tapped_but_no_ad_shows_is_failure(self):
+        """点了「观看广告」但没进播放页 → 换条不算成功，交回主循环兜底。"""
+        ad = self._ad()
+        ad.shot_items = lambda: [H.Item("任务中心", (200, 60))]
+        ad._is_center = lambda *a, **k: True
+        ad.handle_center = lambda *a, **k: True
+        ad._on_next_ad = lambda *a, **k: False
+        self.assertFalse(ad.exit_round())
 
     def test_center_failure_is_fatal(self):
         ad = self._ad()
@@ -394,3 +414,41 @@ class RunAdStatusTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatPageTest(unittest.TestCase):
+    """美团商家会话页（真机截图实测坐标）：顶部挂「已成功领取」残留胶囊。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ad = H.load_main()
+
+    def _items(self):
+        return [H.Item("已成功领取189金币", (113, 79)),
+                H.Item("美团精选商家", (142, 164)),
+                H.Item("点击链接查看详情", (213, 344)),
+                H.Item("查看详情", (140, 786)),
+                H.Item("联系方式", (218, 786)),
+                H.Item("输入消息", (96, 834))]
+
+    def test_chat_page_is_consult_not_list(self):
+        caps = self.ad.identify({"items": self._items(), "nodes": []})
+        self.assertTrue(caps["consult"], "有输入框就是会话页")
+        self.assertFalse(caps["video"], "「已成功领取」是上一条残留，不能当播放页等倒计时")
+        self.assertFalse(caps["list"], "底部「查看详情」是快捷回复，不能判列表页")
+
+    def test_residual_capsule_with_landing_cta(self):
+        """落地页：残留胶囊 + 免费预约 → 还在落地页，close_ad 不许停。"""
+        items = [H.Item("已成功领取189金币", (113, 79)),
+                 H.Item("免费预约", (207, 760))]
+        self.assertTrue(self.ad._residual_landing(items))
+
+    def test_counting_capsule_is_player(self):
+        items = [H.Item("19s后可领取177金币", (113, 79)),
+                 H.Item("免费预约", (207, 760))]
+        self.assertFalse(self.ad._residual_landing(items), "还在倒计时就是播放页")
+
+    def test_settled_ad_page_without_cta_is_player(self):
+        items = [H.Item("已成功领取189金币", (113, 79)),
+                 H.Item("领取奖励", (208, 515))]
+        self.assertFalse(self.ad._residual_landing(items), "没有转化按钮就是结算态广告页")
