@@ -624,6 +624,13 @@ def open_popup_main(items=None):
 C_ALLOW_LOC = (274, 508)   # 系统定位弹窗右按钮「允许」中心（414x896，真机截图标定）
 
 POPUP_RULES = (
+    # 挽留弹窗优先级最高：倒计时没走完就点了胶囊 × 会弹「再看N秒可得X金币」+「继续观看」，
+    # 这是竞态异常，不是营销弹窗。这里必须点「继续观看」把播放接回去；
+    # 一旦漏掉（或被后面的 coin/marketing 分支点 × / 关闭），广告会被整条关掉，
+    # 链断在这儿，收尾换条也换不动，主循环只能退出。
+    {"kind": "resume",
+     "any": ("继续观看", "继续播放", "点击继续"),
+     "buttons": ("继续观看", "继续播放", "点击继续"), "act": "text"},
     # 位置授权优先级最高：它挡住整页，还会把页面误判成 goods / unknown
     {"kind": "location", "all": ("位置",),
      "any": ("想使用", "想访问", "获取你的位置", "获取您的位置", "允许访问位置"),
@@ -714,6 +721,13 @@ def handle_popup(items=None, kinds=None, verify=None):
         log(f"  弹窗「{kind}」→ 点「{label[:8]}」({x},{y}) via={via}")
         quick.tap2(x, y)
         time.sleep(0.9)
+        if kind == "resume":
+            # 挽留层代表倒计时被提前掐断：点回继续观看后把剩余秒数读出来等完，
+            # 否则下一帧倒计时还在走，会被当成"动作没生效"反复点。
+            sec = _hold_seconds(items)
+            if sec:
+                log(f"  挽留弹窗：倒计时还差 {sec} 秒，等它走完再动胶囊")
+                time.sleep(min(sec + 1, 40))
         do_verify = verify if verify is not None else (kind not in _VERIFY_ONCE)
         if do_verify:
             after = shot_items()
@@ -1870,7 +1884,7 @@ def close_ad(max_layers=8):
         GUARD.check_and_handle(items)
         # GUARD 有轮次上限会放手，但系统弹窗（定位/通知）挡着时，
         # 后面所有固定坐标点击都落空 —— 这类弹窗每次出现都点掉
-        if handle_popup(items, kinds=("location", "notify")):
+        if handle_popup(items, kinds=("resume", "location", "notify")):
             time.sleep(0.2)
             continue
 
@@ -2745,14 +2759,15 @@ def run_ad(round_no):
             continue
 
         # 弹窗 / 暂停 / 系统 Alert：先解掉，页面变了就重新观察，不在旧帧上硬判
+        # 异常层统一入口：系统弹窗 / 挽留弹窗 / 营销浮层都从这里过一遍，
+        # 不再各处自己拼。挽留弹窗一旦漏掉，广告会被整条关掉导致本轮无法换条。
         acted = False
-        if grant_system_alert(page["items"]) is True:
+        if _hold_seconds(page["items"]) is not None:
+            # 「再看Ns」挽留弹窗：说明倒计时压根没走完，之前的"等过了"作废
+            ad["waited"] = False
+        if handle_popup(page["items"], kinds=("resume", "location", "notify", "paste"),
+                        verify=False):
             acted = True
-        if _resume_play(page["items"]):
-            acted = True
-            if _hold_seconds(page["items"]) is not None:
-                # 「再看Ns」挽留弹窗：说明倒计时压根没走完，之前的"等过了"作废
-                ad["waited"] = False
         if open_popup_main(page["items"]):
             acted = True
         GUARD.check_and_handle(page["items"])

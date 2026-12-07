@@ -140,5 +140,46 @@ class LeadFillGuardTest(unittest.TestCase):
         self.assertEqual(len(gate_calls), 1, "入口必须先过共识裁决闸门")
 
 
+class ResumePopupTest(unittest.TestCase):
+    """「再看N秒可得X金币」挽留弹窗：点继续观看接回播放，绝不能点 × 关掉广告。"""
+
+    def _main(self, items):
+        ad = H.load_main()
+        taps = []
+        ad.quick = type("Q", (), {"tap2": staticmethod(lambda *a: taps.append(a))})
+        ad.shot_items = lambda: list(items)
+        ad.log = lambda *a, **k: None
+
+        class _T:
+            @staticmethod
+            def sleep(*a):
+                return None
+
+            @staticmethod
+            def time():
+                return 0.0
+        ad.time = _T()
+        return ad, taps
+
+    def test_resume_popup_clicks_continue(self):
+        items = [H.Item("再看11秒可得1490金币", (207, 430)),
+                 H.Item("继续观看", (207, 478)),
+                 H.Item("换一个广告 >", (207, 540))]
+        ad, taps = self._main(items)
+        kind = ad.handle_popup(items, kinds=("resume",), verify=False)
+        self.assertEqual(kind, "resume")
+        self.assertTrue(taps, "必须点一下把播放接回来")
+        x, y = taps[0]
+        self.assertAlmostEqual(x, 207, delta=40)
+        self.assertAlmostEqual(y, 478, delta=30, msg="应点「继续观看」而不是 × / 换一个广告")
+
+    def test_watch_promo_not_stolen_by_resume(self):
+        """「再看1个」浮层没有继续观看，不能被 resume 规则抢走。"""
+        items = [H.Item("再看1个视频得更多金币", (207, 430)),
+                 H.Item("领取奖励", (207, 520))]
+        ad, _ = self._main(items)
+        self.assertIsNone(ad.handle_popup(items, kinds=("resume",), verify=False))
+
+
 if __name__ == "__main__":
     unittest.main()
