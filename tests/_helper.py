@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""测试辅助：加载夹具与被测模块。
+"""测试辅助：夹具加载 + 判定层注入。
 
-夹具是"拆分前生产代码"的行为快照，任何重构都必须让它原样通过。
-两处设备相关函数统一替换成空值，保证测试不依赖真机。
+夹具是"拆分前生产代码"的 OCR 快照（5 张真机截图），判定层重构后必须原样通过。
 """
 import importlib.util
 import json
@@ -20,7 +19,7 @@ MAIN = os.path.join(TASK, "广告咨询.py")
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pages.json")
 
 
-class Item:
+class Item(object):
     """替代 core.ocr.OcrItem 的轻量对象，只保留判定层用到的字段。"""
 
     __slots__ = ("text", "center", "box", "score")
@@ -49,16 +48,16 @@ def load_pages():
     return out
 
 
-def load_main():
-    """加载主模块，并把两处设备 I/O 替换成确定值。
+def load_page():
+    """判定层（ad_page）：节点与顶部条都注入空值，判定不连 WDA。"""
+    import ad_page
+    ad_page.configure(nodes_fn=lambda *a, **k: [], zone_fn=lambda *a, **k: "")
+    return ad_page
 
-    configure 是在模块导入时用真实函数绑定的，所以这里必须重新注入一次，
-    否则测试仍会去连 WDA 读顶部条，结果随设备状态漂移。
-    """
+
+def load_main():
+    """加载入口模块。只验证它能导入、能解析命令行——流程本体不在这里。"""
     spec = importlib.util.spec_from_file_location("ad_main", MAIN)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod._xml_nodes = lambda *a, **k: []
-    mod._capsule_zone_text = lambda *a, **k: ""
-    mod.configure(nodes_fn=mod._xml_nodes, zone_fn=mod._capsule_zone_text)
     return mod

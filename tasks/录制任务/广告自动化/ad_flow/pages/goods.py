@@ -29,7 +29,7 @@ def match(frame, ad):
 def _pick(frame, ad):
     """商品栏里随机挑一个还没点过的卡片。"""
     rows = forms._ocr_option_rows(frame["items"])
-    rows = [r for r in rows if _TOP < r[0].center[1] < _BOTTOM]
+    rows = [r for r in rows if _TOP < r[0]["center"][1] < _BOTTOM]
     pool = [c for r in rows for c in r
             if ("%s@%d,%d" % (c["label"], c["center"][0], c["center"][1])) not in ad["goods_seen"]]
     return random.choice(pool) if pool else None
