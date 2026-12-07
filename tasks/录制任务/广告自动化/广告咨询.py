@@ -524,7 +524,13 @@ def _hide_keyboard(settle=0.6):
     _KB_OPENED = False
     btn = _kb_done_button(_xml_nodes())
     if btn is None:
-        log("  没找到键盘上的「完成」，跳过收键盘")
+        # 有的表单键盘上没有「完成」，只点输入框外侧空白收键盘
+        log("  没找到键盘上的「完成」，点空白处收键盘")
+        quick.tap2(207, 300)
+        time.sleep(0.4)
+        if quick.keyboard_shown():
+            quick.tap2(207, 260)
+            time.sleep(0.4)
         return True
     quick.tap2(*[int(v) for v in btn["center"]])
     log("  键盘收起了（点「完成」%d,%d）" % (int(btn["center"][0]), int(btn["center"][1])))

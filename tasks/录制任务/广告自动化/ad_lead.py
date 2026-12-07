@@ -97,10 +97,11 @@ def handle_lead():
     filled_keys = set()      # 已填输入框语义 key（跨滚动去重）
     filled_kinds = set()     # 已填字段类别：phone / name / text
     agreed = False           # 隐私协议本轮只勾一次
-    for screen in range(3):
+    for screen in range(4):
         items = shot_items()
         GUARD.check_and_handle(items)
         taps_before = len(tapped_pts)
+        fields_before = len(filled_fields)
 
         # 折叠分组（「预算范围  展开」那种）：选项压根不在屏上，先点开再重抓一帧。
         # 真机上这一组默认是收起的，不展开就永远只有标题没有档位。
@@ -125,6 +126,8 @@ def handle_lead():
                 if kind == "skip":
                     continue  # 城市 / 地区 / 验证码选择器，不填不点
                 for f in b["fields"]:
+                    if not _on_screen(f["center"]):
+                        continue      # 屏外字段留到下一屏，不在看不见的地方点
                     hint = _field_hint(f, nodes)
                     fkind = _classify_field(hint)
                     fkind = kind if fkind == "text" else fkind
@@ -160,6 +163,8 @@ def handle_lead():
 
             # 未归属到标题的输入框：兜底按占位词分类填
             for f in textfields:
+                if not _on_screen(f["center"]):
+                    continue
                 hint = _field_hint(f, nodes)
                 kind = _classify_field(hint)
                 if kind == "skip" or kind in filled_kinds:
@@ -182,6 +187,11 @@ def handle_lead():
             # （实测按旧坐标连点 8 下，一个都没选中）。每点一次现截一帧，
             # 用此刻 OCR 的文字中心去点，点完再看下一帧还有没有漏的组。
             for _round in range(10):
+                if quick.keyboard_shown():
+                    # 键盘弹着时整页上移，这一帧的坐标按下就偏了；先收键盘再取坐标
+                    _hide_keyboard()
+                    time.sleep(0.4)
+                    continue
                 fresh = shot_items()
                 if not fresh:
                     break
@@ -229,9 +239,11 @@ def handle_lead():
 
             # 本屏还点到新选项 = 表单没走完（下面还有组），先下去把剩下的点掉。
             # 提交按钮一直吸在屏底，不拦这一下，第一屏就提交了，下面两组永远轮不到。
-            if len(tapped_pts) > taps_before and screen < 2 \
+            progress = (len(tapped_pts) > taps_before
+                        or len(filled_fields) > fields_before)
+            if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
-                log(f"  本屏新增 {len(tapped_pts) - taps_before} 个选择，下滑继续找剩余分组")
+                log(f"  本屏做完（勾选 {len(tapped_pts) - taps_before} / 填字段 {len(filled_fields) - fields_before}），下滑一点继续")
                 quick.swipe2(207, 700, 207, 350, 260)
                 time.sleep(LEAD_SCROLL_WAIT)
                 continue
@@ -244,9 +256,9 @@ def handle_lead():
                     return False
                 nodes = _xml_nodes()
 
-            if not filled_kinds:
-                # 一个字段都没填上还点提交，只会跳到别处或提交空表，直接退
-                log("  没填到任何字段，放弃提交，直接返回")
+            if not filled_kinds and not tapped_pts:
+                # 字段没填、选项也没勾，才是空表；只勾了选项的表照样能提交
+                log("  没填到任何字段也没勾选项，放弃提交，直接返回")
                 return False
             # 必选项还是「请选择xxx」= 下拉没选上（比如该城市没有可选的店），
             # 这种点了也会被前端校验驳回，不如放过，交给 close_ad 退出
@@ -323,12 +335,14 @@ def handle_lead():
                     log(f"  点选选项 {o['label']}（OCR 组 y={o['center'][1]}）")
                     break
 
-            if not filled_kinds:
-                log("  没填到任何字段，放弃提交，直接返回")
+            if not filled_kinds and not tapped_pts:
+                log("  没填到任何字段也没勾选项，放弃提交，直接返回")
                 return False
-            if len(tapped_pts) > taps_before and screen < 2 \
+            progress = (len(tapped_pts) > taps_before
+                        or len(filled_fields) > fields_before)
+            if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
-                log(f"  本屏新增 {len(tapped_pts) - taps_before} 个选择，下滑继续找剩余分组")
+                log(f"  本屏做完（勾选 {len(tapped_pts) - taps_before} / 填字段 {len(filled_fields) - fields_before}），下滑一点继续")
                 quick.swipe2(207, 700, 207, 350, 260)
                 time.sleep(LEAD_SCROLL_WAIT)
                 continue
