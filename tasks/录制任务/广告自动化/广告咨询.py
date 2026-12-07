@@ -34,11 +34,12 @@ if HERE not in sys.path:
 import ad_lead as _ad_lead
 
 from ad_vocab import (
-    FIELD_PHONE, FIELD_NAME, SUBMIT_WORDS, ROW_TOL, _KS_WEB_WORDS,
+    FIELD_PHONE, FIELD_NAME, FIELD_SKIP, SUBMIT_WORDS, ROW_TOL, _KS_WEB_WORDS,
     _DETAIL_ENDS, _APP_CTA_WORDS, CONSULT_ONLY, LIVE_SOURCE_WORDS, LIVE_OCR_STRONG,
     LIVE_OCR_WEAK, _TITLE_MARKS, _APPSTORE_WORDS, LOGIN_WORDS, _LEAD_WORDS,
     _CHAT_WORDS, _PHONE_WORDS, _EMPTY_WORDS, _RULES_WORDS, _CAPSULE_COUNT_RE,
     RESUME_WORDS, WATCH_PROMO_WORDS, PAY_WORDS, GOODS_WORDS, _WELFARE_BTNS,
+    AGREEMENT_WORDS, FORM_SUBMIT_WORDS, FORM_FIELD_LABELS, LIST_FILTER_WORDS,
 )
 
 from ad_page import (
@@ -133,11 +134,6 @@ _PHONE_USED = set()   # 本次进程里已经用过的号，重试/多轮也不�
 OPTION_WORDS = ["本人", "孩子", "岁", "度", "颗", "以内", "以上", "不确定", "男性", "女性", "男", "女", "是", "否"]
 # 同一块单选里想优先点哪个：命中这些词就点它，否则点第一个。留空 = 一律点第一个。
 OPTION_PREFER = []
-# 隐私 / 用户协议勾选文案
-AGREEMENT_WORDS = ["已阅读并同意", "阅读并同意", "阅读并接受", "隐私协议", "用户协议", "隐私保护协议", "保护协议",
-                   "保护声明", "授权与保护", "个人信息授权"]
-# 表单字段语义分类（跨行业通用，按标签 / 占位词判断填什么）
-FIELD_SKIP = ["验证码", "短信", "城市", "地区", "区县", "所在城市", "城市选择"]
 # 随机中文名用字
 SURNAMES = ["王", "李", "张", "刘", "陈", "杨", "赵", "黄", "周", "吴", "徐", "孙"]
 GIVEN_NAMES = ["伟", "芳", "娜", "敏", "静", "磊", "军", "洋", "勇", "艳", "杰", "涛", "明", "超", "雪", "晨"]
@@ -384,17 +380,13 @@ def _xml_attr(tag, key):
     return m.group(1) if m else None
 
 
-def _xml_nodes():
-    """解析 source XML，返回可见元素字典列表（type/name/value/placeholder/center/矩形）。
+def _parse_nodes(xml):
+    """解析 source XML 标签为节点列表；visible=false 的隐藏层直接丢弃。
 
-    WebView 内输入框 / 按钮在 source 里带矩形坐标，用于分类与兜底；填值优先走
-    element id click + set_value（坐标 tap 常聚焦不上 WebView 输入框）。
+    WebView 常整层复制一份隐藏副本，不过滤会让隐藏输入框 / 卡片污染结构统计。
     """
     nodes = []
-    xml = _source_xml()
-    if not xml:
-        return nodes
-    for tag in re.findall(r"<XCUIElementType\w+\b[^>]*>", xml):
+    for tag in re.findall(r"<XCUIElementType\w+\b[^>]*>", xml or ""):
         def num(k):
             v = _xml_attr(tag, k)
             try:
@@ -404,15 +396,24 @@ def _xml_nodes():
         x, y, w, h = num("x"), num("y"), num("width"), num("height")
         if None in (x, y, w, h):
             continue
+        visible = (_xml_attr(tag, "visible") or "true").lower() != "false"
+        if not visible:
+            continue
         nodes.append({
             "type": _xml_attr(tag, "type") or "",
             "name": _xml_attr(tag, "name") or "",
             "value": _xml_attr(tag, "value") or "",
             "placeholder": _xml_attr(tag, "placeholderValue") or "",
+            "visible": visible,
             "center": (int(x + w / 2), int(y + h / 2)),
             "x": x, "y": y, "w": w, "h": h,
         })
     return nodes
+
+
+def _xml_nodes():
+    """解析 source XML，返回可见元素字典列表（type/name/value/placeholder/center/矩形）。"""
+    return _parse_nodes(_source_xml())
 
 
 
