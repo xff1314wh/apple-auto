@@ -56,8 +56,57 @@ import handoff
 from guard import IssueGuard
 
 # ============ 可调配置 ============
-# 在线聊天发送的咨询话术（1 句）
-CONSULT_TEXT = "你好，课程怎么收费？想了解一下。"
+# 在线聊天发送的咨询话术池：通用于教育 / 医美 / 汽车 / 本地生活等各类广告，
+# 不写行业词（课程、老师、楼盘…），也不留电话微信。按顺序轮着用，一轮用完再洗牌，
+# 同一进程里不会连着发同一句。
+CONSULT_TEXTS = [
+    "你好，这个怎么收费？",
+    "在吗？想了解下详情",
+    "这个现在有活动吗？",
+    "价格大概多少呀？",
+    "我想咨询一下流程",
+    "需要提前预约吗？",
+    "有优惠吗？怎么领",
+    "具体位置在哪？怎么去",
+    "你们几点下班？",
+    "这个包含哪些内容？",
+    "大概多久能办好？",
+    "可以先了解再决定吗？",
+    "有体验价吗？想先试",
+    "现在下单有赠品吗？",
+    "这个和别的有啥区别",
+    "有没有更划算的方案",
+    "支持分期吗？",
+    "能开发票吗？",
+    "效果怎么样？有案例吗",
+    "这周还有名额吗？",
+    "需要带什么材料？",
+    "有售后保障吗？",
+    "支持退换吗？",
+    "我先了解下，不着急",
+    "方便留个联系方式吗",
+    "你们地址发我一下",
+    "这个套餐包含几次？",
+    "到店再付款可以吗？",
+    "我是第一次了解，麻烦说下",
+    "想问问具体怎么弄",
+]
+
+_CONSULT_USED = set()     # 本轮已经发过的，用完一轮再清空
+_CONSULT_LAST = [""]      # 上一句，保证不连续重复
+
+
+def pick_consult_text():
+    """挑一句话术：优先本轮没用过的，避免和上一句相同。"""
+    pool = [t for t in CONSULT_TEXTS
+            if t not in _CONSULT_USED and t != _CONSULT_LAST[0]]
+    if not pool:
+        _CONSULT_USED.clear()
+        pool = [t for t in CONSULT_TEXTS if t != _CONSULT_LAST[0]] or list(CONSULT_TEXTS)
+    text = random.choice(pool)
+    _CONSULT_USED.add(text)
+    _CONSULT_LAST[0] = text
+    return text
 
 # 通用留资表单：随机手机号号段。只放真实在用的段（移动 / 联通 / 电信 / 广电），
 # 原来那 10 个全是移动、且集中在 13x/15x/188，连着填几条一眼就是假的。
@@ -920,7 +969,8 @@ def handle_chat():
                 and n["center"][1] > 700), None)
     pos = box["center"] if box else C_INPUT
     quick.tap2(*pos)
-    quick.keys(CONSULT_TEXT)
+    text = pick_consult_text()
+    quick.keys(text)
     # 先把键盘收回去：键盘弹起时整页上移，「发送」的位置跟着键盘高度变；收回去后
     # 输入栏回到底栏固定位置，点它才是真正的发送键（C_RETURN 那个位置是「换行」）。
     quick.tap2(*C_KB_HIDE)
@@ -939,10 +989,10 @@ def handle_chat():
     box2 = next((n for n in tail
                  if n["type"] in ("XCUIElementTypeTextView", "XCUIElementTypeTextField")
                  and n["center"][1] > 400), None)
-    if box2 is not None and CONSULT_TEXT[:6] in (box2["value"] or ""):
+    if box2 is not None and text[:6] in (box2["value"] or ""):
         log("  话术还留在输入框里，没发出去")
         return False
-    log(f"  在线咨询已发送（发送键 {send_pos}）：{CONSULT_TEXT}")
+    log(f"  在线咨询已发送（发送键 {send_pos}）：{text}")
     time.sleep(POST_OPEN)
     return True
 

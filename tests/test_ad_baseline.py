@@ -227,5 +227,31 @@ class BrowseInPlaceTest(unittest.TestCase):
         ad.browse_in_place(swipes=2, quiet=True, pause=0.3, max_seconds=0.0)
         self.assertEqual(calls, [])
 
+
+class ConsultPoolTest(unittest.TestCase):
+    """咨询话术池：够多、不重、不连着发同一句、不带行业词。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ad = H.load_main()
+
+    def test_pool_size_and_uniqueness(self):
+        pool = self.ad.CONSULT_TEXTS
+        self.assertGreaterEqual(len(pool), 30)
+        self.assertEqual(len(pool), len(set(pool)), "话术不能有重复")
+        for t in pool:
+            self.assertTrue(5 <= len(t) <= 18, t)
+
+    def test_pick_never_repeats_consecutively(self):
+        picks = [self.ad.pick_consult_text() for _ in range(90)]
+        for a, b in zip(picks, picks[1:]):
+            self.assertNotEqual(a, b, "不能连着发同一句")
+        self.assertGreater(len(set(picks)), 25, "30 句池子应该都能轮到")
+
+    def test_pool_has_no_industry_words(self):
+        bad = ("课程", "老师", "楼盘", "车系", "学区", "一节课")
+        for t in self.ad.CONSULT_TEXTS:
+            self.assertFalse(any(w in t for w in bad), t)
+
 if __name__ == "__main__":
     unittest.main()
