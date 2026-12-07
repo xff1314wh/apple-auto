@@ -244,7 +244,7 @@ def handle_lead():
             if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
                 log(f"  本屏做完（勾选 {len(tapped_pts) - taps_before} / 填字段 {len(filled_fields) - fields_before}），下滑一点继续")
-                quick.swipe2(207, 700, 207, 350, 260)
+                quick.swipe2(207, 660, 207, 520, 220)
                 time.sleep(LEAD_SCROLL_WAIT)
                 continue
 
@@ -265,8 +265,10 @@ def handle_lead():
             if _select_row(nodes) is not None:
                 log("  必选项仍是「请选择」状态，放弃提交")
                 return False
-            # 提交前现截一帧：滚动 / 收键盘之后旧节点、旧帧坐标全失效，
-            # 提交按钮必须按当下可见画面定位，并且只认屏内坐标。
+            # 所有填表 / 勾选 / 下滑动作结束后，先静止一拍等页面动画落定，
+            # 再截帧 OCR 定位：滚动末帧、键盘收起落帧坐标都偏，旧帧会点空；
+            # 只认屏内坐标，屏外节点 / 文字不碰。
+            time.sleep(0.6)
             fresh = shot_items()
             fresh_nodes = _xml_nodes() or []
             btn = _hit_submit(fresh)
@@ -341,16 +343,19 @@ def handle_lead():
             if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
                 log(f"  本屏做完（勾选 {len(tapped_pts) - taps_before} / 填字段 {len(filled_fields) - fields_before}），下滑一点继续")
-                quick.swipe2(207, 700, 207, 350, 260)
+                quick.swipe2(207, 660, 207, 520, 220)
                 time.sleep(LEAD_SCROLL_WAIT)
                 continue
-            btn = _hit_submit(items)
+            time.sleep(0.6)
+            fresh = shot_items()
+            fresh_nodes = _xml_nodes() or []
+            btn = _hit_submit(fresh)
             if btn:
                 quick.tap2(*[int(v) for v in btn.center])
                 log("  已点提交（OCR 兜底定位），立即返回")
                 time.sleep(TAP_GAP)
                 return
-            code_pos = _find_code_btn(items, nodes)
+            code_pos = _find_code_btn(fresh, fresh_nodes)
             if code_pos is not None:
                 quick.tap2(int(code_pos[0]), int(code_pos[1]))
                 log("  已点「获取验证码」（拆行/变体兜底），立即返回")
@@ -358,7 +363,7 @@ def handle_lead():
                 return
 
         # 本屏未到底，上滑看下一屏字段与按钮
-        quick.swipe2(207, 700, 207, 350, 260)
+        quick.swipe2(207, 660, 207, 520, 220)
         time.sleep(LEAD_SCROLL_WAIT)
     # 三屏走完还没有提交：长表单早被滑过去了，提交按钮在屏外。
     # 先往上拉回表单顶部再找，否则填得再好也交不出去。
