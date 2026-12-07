@@ -349,15 +349,21 @@ def log(msg, tag=None):
 
 
 
-def shot_items():
-    """截图并识别，返回 OcrItem 列表；失败返回空列表。"""
+def shot_items(settle=True):
+    """截图并识别，返回 OcrItem 列表；失败返回空列表。
+
+    settle=True 时顺手把弹窗类异常清掉（见 _settle_frame）：弹窗在任何页面都可能冒出来，
+    挂在唯一 OCR 出口上，所有调用点自动都有这层保护，不用各自记得处理。
+    内部需要"只看一帧不要动"的地方传 settle=False。
+    """
     data, err = quick.shot_bytes()
     if err or not data:
         return []
     try:
-        return ocr_mod.recognize(data)
+        items = ocr_mod.recognize(data)
     except Exception:
         return []
+    return _settle_frame(items) if settle else items
 
 
 
@@ -654,6 +660,39 @@ POPUP_RULES = (
 
 _VERIFY_ONCE = set()   # 已确认「点了会消失」的弹窗类型，之后不再重复验证（省一次 3 秒 OCR）
 
+# 同一弹窗连点几次还在，就当它点不动，别在每一帧上反复点
+_POPUP_STUCK = {"kind": None, "n": 0}
+
+
+def _settle_frame(items):
+    """每次 OCR 之后顺手清一层弹窗；命中就点掉并重抓一帧（最多两轮）。
+
+    弹窗在任何页面都可能出现，所以放在唯一 OCR 出口上，而不是散在各流程里。
+    没弹窗时只是一次词表匹配，微秒级；命中才多花一帧截图。
+    resume（倒计时被提前掐断的挽留层）只点不睡：等待交给 wait_countdown / 主循环，
+    否则填表途中会平白卡十几秒。
+    """
+    for _ in range(2):
+        if not items:
+            return items
+        h = _match_popup(items)
+        if not h:
+            _POPUP_STUCK["kind"], _POPUP_STUCK["n"] = None, 0
+            return items
+        kind = h["kind"]
+        if _POPUP_STUCK["kind"] == kind:
+            _POPUP_STUCK["n"] += 1
+            if _POPUP_STUCK["n"] >= 3:
+                log(f"  弹窗「{kind}」连点 {_POPUP_STUCK['n']} 次还在，先不动它")
+                return items
+        else:
+            _POPUP_STUCK["kind"], _POPUP_STUCK["n"] = kind, 1
+        log(f"  弹窗「{kind}」→ 点「{h['label'][:8]}」({h['x']},{h['y']}) via={h['via']}")
+        quick.tap2(h["x"], h["y"])
+        time.sleep(0.9)
+        items = shot_items(settle=False)
+    return items
+
 
 def _popup_text(items):
     return " ".join((i.text or "") for i in items)
@@ -696,15 +735,11 @@ def _popup_button(rule, items):
     return None
 
 
-def handle_popup(items=None, kinds=None, verify=None):
-    """统一弹窗处理：认弹窗 → 选按钮 → 点 → （首次）确认消失。
+def _match_popup(items, kinds=None):
+    """纯判定：这一帧里有没有要处理的弹窗。返回 {kind,x,y,label,via} 或 None。
 
-    :param items: 复用上层这一帧的 OCR 结果；不给就现截一帧
-    :param kinds: 只处理这些 kind（旧函数改壳时限定范围用）
-    :param verify: 是否验证消失；默认只在某类弹窗第一次出现时验证
-    :return: 处理掉的 kind 字符串；没有弹窗返回 None
+    不抓帧、不点击、不睡眠 —— 判定和执行分开，才能挂在每次 OCR 后面白跑一次。
     """
-    items = items if items is not None else shot_items()
     if not items:
         return None
     for rule in POPUP_RULES:
@@ -715,29 +750,38 @@ def handle_popup(items=None, kinds=None, verify=None):
             continue
         got = _popup_button(rule, items)
         if not got:
-            log(f"  弹窗「{kind}」认得但找不到可点按钮，跳过")
-            return None
+            continue          # 认得但没按钮：跳过这条规则，别挡住后面的
         x, y, label, via = got
-        log(f"  弹窗「{kind}」→ 点「{label[:8]}」({x},{y}) via={via}")
-        quick.tap2(x, y)
-        time.sleep(0.9)
-        if kind == "resume":
-            # 挽留层代表倒计时被提前掐断：点回继续观看后把剩余秒数读出来等完，
-            # 否则下一帧倒计时还在走，会被当成"动作没生效"反复点。
-            sec = _hold_seconds(items)
-            if sec:
-                log(f"  挽留弹窗：倒计时还差 {sec} 秒，等它走完再动胶囊")
-                time.sleep(min(sec + 1, 40))
-        do_verify = verify if verify is not None else (kind not in _VERIFY_ONCE)
-        if do_verify:
-            after = shot_items()
-            if not _popup_match(rule, after):
-                _VERIFY_ONCE.add(kind)
-                log(f"  弹窗「{kind}」已消失")
-            else:
-                log(f"  弹窗「{kind}」点完还在，交给上层重判")
-        return kind
+        return {"kind": kind, "x": x, "y": y, "label": label, "via": via}
     return None
+
+
+def handle_popup(items=None, kinds=None, verify=None):
+    """统一弹窗处理：认弹窗 → 选按钮 → 点 → （首次）确认消失。
+
+    :param items: 复用上层这一帧的 OCR 结果；不给就现截一帧
+    :param kinds: 只处理这些 kind（旧函数改壳时限定范围用）
+    :param verify: 是否验证消失；默认只在某类弹窗第一次出现时验证
+    :return: 处理掉的 kind 字符串；没有弹窗返回 None
+    """
+    items = items if items is not None else shot_items(settle=False)
+    h = _match_popup(items, kinds)
+    if not h:
+        return None
+    kind = h["kind"]
+    log(f"  弹窗「{kind}」→ 点「{h['label'][:8]}」({h['x']},{h['y']}) via={h['via']}")
+    quick.tap2(h["x"], h["y"])
+    time.sleep(0.9)
+    do_verify = verify if verify is not None else (kind not in _VERIFY_ONCE)
+    if do_verify:
+        after = shot_items(settle=False)
+        rule = next(r for r in POPUP_RULES if r["kind"] == kind)
+        if not _popup_match(rule, after):
+            _VERIFY_ONCE.add(kind)
+            log(f"  弹窗「{kind}」已消失")
+        else:
+            log(f"  弹窗「{kind}」点完还在，交给上层重判")
+    return kind
 
 
 # 商户聚合流：列表页（多张商户卡片 + 去看看/立即领取），不是单页留资表单

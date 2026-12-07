@@ -181,5 +181,37 @@ class ResumePopupTest(unittest.TestCase):
         self.assertIsNone(ad.handle_popup(items, kinds=("resume",), verify=False))
 
 
+class SettleFrameTest(unittest.TestCase):
+    """shot_items 出口的弹窗清理：命中点一次、重抓干净帧；点不动就停手。"""
+
+    def _ad(self, frames):
+        ad = H.load_main()
+        taps = []
+        ad.quick = type("Q", (), {"tap2": staticmethod(lambda *a: taps.append(a))})
+        ad.shot_items = lambda settle=True: frames.pop(0) if frames else []
+        ad.log = lambda *a, **k: None
+        ad.time = type("T", (), {"sleep": staticmethod(lambda *a: None),
+                                 "time": staticmethod(lambda: 0.0)})
+        ad._POPUP_STUCK.update({"kind": None, "n": 0})
+        return ad, taps
+
+    def test_popup_clicked_then_refetch(self):
+        popup = [H.Item("再看11秒可得1490金币", (207, 430)),
+                 H.Item("继续观看", (207, 478))]
+        clean = [H.Item("18s后可领取758金币", (116, 79))]
+        ad, taps = self._ad([clean])
+        out = ad._settle_frame(popup)
+        self.assertEqual(len(taps), 1, "命中弹窗只点一次")
+        self.assertAlmostEqual(taps[0][1], 478, delta=30)
+        self.assertEqual(out, clean, "点完要换成重抓的干净帧")
+
+    def test_stuck_popup_stops_clicking(self):
+        popup = [H.Item("继续观看", (207, 478))]
+        ad, taps = self._ad([list(popup) for _ in range(6)])
+        for _ in range(5):
+            ad._settle_frame(list(popup))
+        self.assertLessEqual(len(taps), 3, "同一弹窗连点 3 次还在就停手")
+
+
 if __name__ == "__main__":
     unittest.main()
