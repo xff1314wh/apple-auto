@@ -43,5 +43,45 @@ class NodeVisibleTest(unittest.TestCase):
         self.assertTrue(nodes[0]["visible"])
 
 
+class LeadVerdictTest(unittest.TestCase):
+    """提交按钮 + 结构证据共识裁决。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import ad_page
+        cls.ad = ad_page
+        cls.ad.configure(nodes_fn=None, zone_fn=None)
+
+    def _tf(self, name, center, visible=True):
+        return {"type": "XCUIElementTypeTextField", "name": name, "value": "",
+                "placeholder": "请输入您的手机号", "visible": visible,
+                "center": center, "x": center[0]-60, "y": center[1]-14, "w": 120, "h": 28}
+
+    def test_submit_plus_editable_is_form(self):
+        nodes = [self._tf("手机号", (207, 500))]
+        items = [H.Item("获取1v1定制方案", (207, 760))]
+        self.assertTrue(self.ad.is_lead_form(items, nodes))
+
+    def test_consult_only_cta_is_not_form(self):
+        items = [H.Item("免费预约", (207, 760)), H.Item("咨询", (350, 761))]
+        self.assertFalse(self.ad.is_lead_form(items, []))
+
+    def test_closed_webview_path(self):
+        items = [H.Item("我已阅读并同意", (120, 700)),
+                 H.Item("获取1v1定制方案", (207, 760)),
+                 H.Item("请输入您的手机号", (207, 500))]
+        self.assertTrue(self.ad.is_lead_form(items, []))
+
+    def test_aggregate_list_is_not_form(self):
+        nodes = [self._tf("搜索", (200, 922), visible=False)]
+        items = [H.Item("查看详情", (100, 500)), H.Item("查看详情", (300, 500)),
+                 H.Item("全部分类", (100, 200))]
+        self.assertFalse(self.ad.is_lead_form(items, nodes))
+
+    def test_two_editable_fields_alone_is_form(self):
+        nodes = [self._tf("手机号", (207, 400)), self._tf("姓名", (207, 500))]
+        self.assertTrue(self.ad.is_lead_form([], nodes))
+
+
 if __name__ == "__main__":
     unittest.main()

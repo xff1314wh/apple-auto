@@ -14,7 +14,8 @@
 import re
 
 from ad_vocab import (
-    CONSULT_ONLY, FIELD_NAME, FIELD_PHONE, GOODS_WORDS, LIVE_OCR_STRONG,
+    AGREEMENT_WORDS, CONSULT_ONLY, FIELD_NAME, FIELD_PHONE, FIELD_SKIP, FORM_FIELD_LABELS,
+    FORM_SUBMIT_WORDS, GOODS_WORDS, LIST_FILTER_WORDS, LIVE_OCR_STRONG,
     LIVE_OCR_WEAK, LIVE_SOURCE_WORDS, LOGIN_WORDS, PAY_WORDS, RESUME_WORDS,
     ROW_TOL, SUBMIT_WORDS, WATCH_PROMO_WORDS, _APPSTORE_WORDS, _APP_CTA_WORDS,
     _CAPSULE_COUNT_RE, _CHAT_WORDS, _DETAIL_ENDS, _EMPTY_WORDS, _KS_WEB_WORDS,
@@ -100,21 +101,139 @@ def _appstore_nodes(nodes):
 
 
 # ============ 二、结构与页面类型 ============
-def _is_lead_form(nodes, items):
-    """结构判定留资表单：有输入框，且带姓名/电话类字段标签或提交咨询钮。
+_EDITABLE_TYPES = ("XCUIElementTypeTextField", "XCUIElementTypeSecureTextField",
+                   "XCUIElementTypeTextView", "XCUIElementTypeSearchField")
+# 命中这些文案的按钮一律不算表单提交（验证码 / 返回关闭 / 下载抢购 / 支付 / 领福利）
+_EXCLUDE_SUBMIT_WORDS = ("验证码", "短信", "返回", "关闭", "下载", "安装", "抢购", "支付",
+                         "领福利", "去领取", "立即领取", "领券")
 
-    词表覆盖不到的行业表单（汽车 / 房产 / 家装等，字段为姓名、电话、车系、门店）靠结构识别，
-    避免被判 unknown 走空滑。login 墙、聚合流已在 classify 前面截走，不会落到这里。
+
+def _onscreen(center):
+    """节点 / 条目是否落在屏内有效操作区（8–406, 100–850）。无几何信息时不丢弃。"""
+    if not center:
+        return True
+    x, y = center
+    return 8 <= x <= 406 and 100 <= y <= 850
+
+
+def _node_visible(n):
+    return n.get("visible", True) is not False
+
+
+def _submit_cta(items, nodes):
+    """证据一：屏内可见、文案命中表单提交主按钮；排除验证码 / 返回 / 下载 / 支付 / 咨询裸入口。"""
+    def bad(text):
+        t = (text or "").lower()
+        if any(w.lower() in t for w in _EXCLUDE_SUBMIT_WORDS):
+            return True
+        # 文案同时带咨询 / 预约 / 申请 / 了解详情，属于咨询裸入口，不是表单提交钮
+        return any(w.lower() in t for w in CONSULT_ONLY)
+
+    def good(text):
+        t = (text or "").lower()
+        return any(k.lower() in t for k in FORM_SUBMIT_WORDS)
+
+    for it in items or []:
+        if not _onscreen(it.center) or bad(it.text) or not good(it.text):
+            continue
+        box = getattr(it, "box", None)
+        wide = box is not None and len(box) >= 4 and (box[2] - box[0]) >= 240
+        if it.center[1] >= 560 or wide:
+            return it
+    for n in nodes or []:
+        if not _node_visible(n) or not _onscreen(n.get("center")):
+            continue
+        blob = f"{n['name']} {n['value']} {n['placeholder']}"
+        if bad(blob) or not good(blob):
+            continue
+        if n.get("y", 0) >= 560 or n.get("w", 0) >= 240:
+            return n
+    return None
+
+
+def _form_structure(items, nodes):
+    """证据二：source 可见节点 + OCR 兜底里的常见表单结构。
+
+    返回 {信号: 值}；editable 为屏内可编辑控件数量，其余为布尔命中。
     """
-    if not nodes:
+    struct = {"editable": 0, "label_pair": False, "agreement": False,
+              "option_row": False, "ocr_hint": False}
+    vis = [n for n in (nodes or []) if _node_visible(n) and _onscreen(n.get("center"))]
+
+    editables = [n for n in vis if n["type"] in _EDITABLE_TYPES]
+    struct["editable"] = len(editables)
+
+    # 字段标签对：标签文本下方 60pt 内有可编辑控件
+    label_nodes = [n for n in vis if any(k in (n["name"] or "") for k in FORM_FIELD_LABELS)]
+    for lab in label_nodes:
+        for ctl in editables:
+            if -20 <= ctl.get("y", 0) - lab.get("y", 0) <= 60 \
+                    and abs(ctl.get("x", 0) - lab.get("x", 0)) < 160:
+                struct["label_pair"] = True
+    label_items = [it for it in (items or [])
+                    if any(k in (it.text or "") for k in FORM_FIELD_LABELS)]
+    for lab in label_items:
+        for ctl in editables:
+            if -20 <= ctl["y"] - lab.center[1] <= 60:
+                struct["label_pair"] = True
+
+    # 协议行 + 勾选圆点（source 轨圆点 / OCR 轨协议文案）
+    if _source_hit(vis, AGREEMENT_WORDS) is not None:
+        struct["agreement"] = True
+    if hit(items, AGREEMENT_WORDS) is not None:
+        struct["agreement"] = True
+
+    # 成行 ≥2 等宽卡片（选项按钮组）
+    cards = [n for n in vis if n["type"] in ("XCUIElementTypeOther", "XCUIElementTypeButton")
+             and 55 <= n.get("w", 0) <= 260 and 26 <= n.get("h", 0) <= 64]
+    rows = {}
+    for c in cards:
+        rows.setdefault(int(c.get("y", 0) // ROW_TOL), []).append(c)
+    if any(len(r) >= 2 for r in rows.values()):
+        struct["option_row"] = True
+
+    # OCR 兜底：封闭 WebView 抓不到 source 时，占位提示 / 联系方式文案也算结构证据
+    ocr_text = " ".join((it.text or "") for it in items or [])
+    if any(k in ocr_text for k in ("请输入", "手机号")):
+        struct["ocr_hint"] = True
+    return struct
+
+
+def _listish(items, nodes):
+    """列表 / 筛选 / 商户流：直接排除出表单判定。"""
+    detail = sum(1 for it in (items or [])
+                 if any(k in (it.text or "") for k in _DETAIL_ENDS))
+    if detail >= 2:
+        return True
+    review = sum(1 for n in (nodes or []) if "条评价" in (n["name"] or ""))
+    score = sum(1 for n in (nodes or []) if re.search(r"\d\.\d\s*分", n["name"] or ""))
+    if review >= 2 or score >= 2:
+        return True
+    filters = [it for it in (items or [])
+               if any(k in (it.text or "") for k in LIST_FILTER_WORDS)]
+    return len(filters) >= 2
+
+
+def is_lead_form(items, nodes):
+    """共识裁决：提交按钮 × 任一结构证据；大表兜底屏内可编辑 ≥2；其余 False。"""
+    if _listish(items, nodes):
         return False
-    if not any(n["type"] == "XCUIElementTypeTextField" for n in nodes):
-        return False
-    blob = " ".join((n["name"] or "") + " " + (n["value"] or "") for n in nodes).lower()
-    has_field = any(k in blob for k in FIELD_PHONE + FIELD_NAME)
-    has_submit = (_source_hit(nodes, SUBMIT_WORDS) is not None
-                  or hit(items, SUBMIT_WORDS) is not None)
-    return has_field or has_submit
+    struct = _form_structure(items, nodes)
+    if struct["editable"] >= 2:
+        return True
+    # 单输入框 + 明确字段标签对：旧基线口径保留（标签证据本身足以认定表单）
+    if struct["label_pair"] and struct["editable"] >= 1:
+        return True
+    if _submit_cta(items, nodes) is not None and any(
+            [struct["label_pair"], struct["agreement"], struct["option_row"],
+             struct["ocr_hint"], struct["editable"] >= 1]):
+        return True
+    return False
+
+
+def _is_lead_form(nodes, items):
+    """兼容旧签名：旧调用点按 (nodes, items) 传入。"""
+    return is_lead_form(items, nodes)
 
 def _is_aggregate_list(nodes=None):
     """source 层识别商户聚合流：多条评价 / 多个评分即视为商户列表，不当单页表单填底部框。"""
@@ -525,10 +644,9 @@ def identify(page):
         if _zone and _is_capsule_text(_zone):
             caps["video"] = True
 
-    # 能力层：与 video 共存
-    has_tf = any(n["type"] == "XCUIElementTypeTextField" for n in nodes)
-    if _is_lead_form(nodes, items) or \
-            (has_tf and (hit(items, _LEAD_WORDS) or _source_hit(nodes, _LEAD_WORDS))):
+    # 能力层：与 video 共存。表单认定走「提交按钮 × 结构证据」共识，
+    # 不再单凭一个隐藏输入框 + 词表命中就放行。
+    if is_lead_form(items, nodes):
         caps["form"] = True
     if hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS):
         caps["consult"] = True        # 已经在会话里，按咨询处置
