@@ -63,6 +63,26 @@ def bind(main):
         g[k] = get(k)
 
 
+def _ocr_center_of(label, items):
+    """按文字在当前 OCR 帧里找按钮中心；找不到返回 None。"""
+    key = (label or "").strip()
+    if not key:
+        return None
+    for it in items or []:
+        if (it.text or "").strip() == key:
+            return it.center
+    for it in items or []:
+        if key in (it.text or ""):
+            return it.center
+    return None
+
+
+def _on_screen(center):
+    """只认真实落在屏幕可视区的点：source 会带出滚动区外的节点，点上去是空的。"""
+    x, y = center
+    return 8 <= x <= 406 and 100 <= y <= 850
+
+
 def handle_lead():
     """通用留资表单：source 优先定位输入框 / 提交按钮，OCR 占位词兜底。
 
@@ -132,9 +152,10 @@ def handle_lead():
                         f"@{int(opt['center'][0])},{int(opt['center'][1])}"
                     if oname in used_opt_names:
                         continue
-                    quick.tap2(*opt["center"])
+                    pt = _ocr_center_of(oname, items) or opt["center"]
+                    quick.tap2(*[int(v) for v in pt])
                     used_opt_names.add(oname)
-                    tapped_pts.append((int(opt["center"][0]), int(opt["center"][1])))
+                    tapped_pts.append((int(pt[0]), int(pt[1])))
                     log(f"  source 点选选项 {oname}（{b['title']}）")
 
             # 未归属到标题的输入框：兜底按占位词分类填
@@ -157,42 +178,26 @@ def handle_lead():
             # 收键盘，避免遮挡协议行 / 下拉
             _hide_keyboard()
 
-            # 几何兜底：按「一行几个等大卡片」认单选组，补齐词表 / 归属窗口漏掉的组。
-            # 必须放在收键盘之后 —— 键盘弹着时整页上移 200pt，卡片坐标是偏的。
-            for row in _geom_option_rows(nodes):
-                if not _under_form_title(row[0]["center"][1], items):
-                    continue      # 商户卡片 / 页头 tab，不是表单档位
-                pref = next((o for o in row
-                             if any(w in o["label"] for w in OPTION_PREFER)), None)
-                o = pref or row[0]
-                if o["label"] in used_opt_names:
-                    continue
-                if any(abs(o["center"][0] - x) < 18 and abs(o["center"][1] - y) < 18
-                       for x, y in tapped_pts):
-                    continue
-                quick.tap2(*o["center"])
+            # 选项坐标一律现取：source 节点坐标会随键盘开合 / 页面滚动失效
+            # （实测按旧坐标连点 8 下，一个都没选中）。每点一次现截一帧，
+            # 用此刻 OCR 的文字中心去点，点完再看下一帧还有没有漏的组。
+            for _round in range(10):
+                fresh = shot_items()
+                if not fresh:
+                    break
+                todo = [r for r in _ocr_option_rows(fresh)
+                        if _on_screen(r[0]["center"])
+                        and _under_form_title(r[0]["center"][1], fresh)
+                        and not any(o["label"] in used_opt_names for o in r)]
+                if not todo:
+                    break
+                o = todo[0][0]
+                x, y = int(o["center"][0]), int(o["center"][1])
+                quick.tap2(x, y)
                 used_opt_names.add(o["label"])
-                tapped_pts.append(o["center"])
-                log(f"  点选选项 {o['label']}（几何组 y={o['center'][1]}）")
-
-            # OCR 轨补漏：source 里没归属到标题的组会整组落下（真机实测
-            # 「需要种植牙齿数量」不在标题词表，它的档位一个都点不到）。
-            # 这里按行再补一遍，靠 label / 坐标去重，已点过的不会点第二次。
-            for row in _ocr_option_rows(items):
-                labels = [o["label"] for o in row]
-                if not _under_form_title(row[0]["center"][1], items):
-                    continue      # 页头 tab / 商户卡片，不是表单档位
-                if any(l in used_opt_names for l in labels):
-                    continue      # 这一组已经点过，整行跳过 —— 点第二个会把选择改掉
-                o = row[0]
-                if any(abs(o["center"][0] - x) < 18 and abs(o["center"][1] - y) < 18
-                       for x, y in tapped_pts):
-                    continue
-                quick.tap2(*o["center"])
-                used_opt_names.add(o["label"])
-                tapped_pts.append(o["center"])
-                log(f"  点选选项 {o['label']}（OCR 补漏 y={o['center'][1]}）")
-                time.sleep(0.25)
+                tapped_pts.append((x, y))
+                log(f"  点选选项 {o['label']}（OCR 实时 {x},{y}）")
+                time.sleep(0.3)
 
             # 必选下拉（请选择门店 / 城市 / 车型）：点开逐级选第一项。
             # 必须放在收键盘之后：键盘弹出时整页上移 200pt，按坐标点会点到别的地方
