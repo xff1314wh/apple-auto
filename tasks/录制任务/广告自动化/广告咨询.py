@@ -46,7 +46,7 @@ from ad_page import (
     configure, hit, _source_hit, _looks_appstore, _is_capsule_text,
     _capsule_from_nodes, _capsule_pending, _has_countdown_capsule, _capsule_item, _countdown_done,
     _looks_like_player, _on_player, locate_welfare, center_state, _is_center,
-    _promo_open, classify, identify,
+    _promo_open, classify, identify, is_lead_form,
 )
 
 import quick
@@ -2576,7 +2576,16 @@ def do_consult(page):
 
 
 def do_form(page):
-    """留资表单：字段语义分类后逐块填，提交到即退。"""
+    """留资表单：新帧二次复核通过后再按字段语义填，提交到即退。
+
+    进表前重新抓一帧 OCR + source 跑共识裁决；非表单页（落地页裸咨询 CTA、
+    商户列表、筛选条）直接返回 False，不调 handle_lead、不产生任何点击。
+    """
+    time.sleep(0.5)
+    fresh_items, fresh_nodes = shot_items(), _xml_nodes()
+    if not is_lead_form(fresh_items, fresh_nodes):
+        log("  非表单页，跳过填表")
+        return False
     log("  留资表单：按字段语义填")
     t = time.time()
     ok = handle_lead()

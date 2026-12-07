@@ -83,5 +83,28 @@ class LeadVerdictTest(unittest.TestCase):
         self.assertTrue(self.ad.is_lead_form([], nodes))
 
 
+class DoFormGateTest(unittest.TestCase):
+    """do_form 新帧二次复核：非表单页不进 handle_lead。"""
+
+    def test_bails_on_non_lead_fresh_frame(self):
+        ad = H.load_main()
+        ad.log = lambda *a, **k: None
+        ad.shot_items = lambda: [H.Item("免费预约", (207, 760))]
+        ad._xml_nodes = lambda: []
+        called = []
+        ad.handle_lead = lambda: called.append(1) or True
+        self.assertFalse(ad.do_form(None))
+        self.assertEqual(called, [], "非表单页不允许进入填表")
+
+    def test_enters_when_verdict_passes(self):
+        ad = H.load_main()
+        ad.log = lambda *a, **k: None
+        ad.shot_items = lambda: [H.Item("请输入您的手机号", (207, 500)),
+                                 H.Item("获取1v1定制方案", (207, 760))]
+        ad._xml_nodes = lambda: []
+        ad.handle_lead = lambda: True
+        self.assertTrue(ad.do_form(None))
+
+
 if __name__ == "__main__":
     unittest.main()
