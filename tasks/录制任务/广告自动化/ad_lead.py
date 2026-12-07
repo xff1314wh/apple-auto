@@ -265,25 +265,23 @@ def handle_lead():
             if _select_row(nodes) is not None:
                 log("  必选项仍是「请选择」状态，放弃提交")
                 return False
-            sub = _find_submit_node(nodes)
-            if sub is not None:
-                quick.tap2(*sub["center"])
+            # 提交前现截一帧：滚动 / 收键盘之后旧节点、旧帧坐标全失效，
+            # 提交按钮必须按当下可见画面定位，并且只认屏内坐标。
+            fresh = shot_items()
+            fresh_nodes = _xml_nodes() or []
+            btn = _hit_submit(fresh)
+            if btn is not None and _on_screen(btn.center):
+                quick.tap2(*[int(v) for v in btn.center])
+                log("  已点提交（OCR 实时定位），立即返回")
+                time.sleep(TAP_GAP)
+                return
+            sub = _find_submit_node(fresh_nodes)
+            if sub is not None and _on_screen(sub["center"]):
+                quick.tap2(*[int(v) for v in sub["center"]])
                 log("  已点提交（source 定位），立即返回")
                 time.sleep(TAP_GAP)
                 return
-            code_pos = _find_code_btn(items, nodes)
-            if code_pos is not None:
-                quick.tap2(int(code_pos[0]), int(code_pos[1]))
-                log("  已点「获取验证码」（拆行/变体兜底），立即返回")
-                time.sleep(TAP_GAP)
-                return
-            btn = _hit_submit(items)
-            if btn:
-                quick.tap2(*[int(v) for v in btn.center])
-                log("  已点提交（OCR 兜底定位），立即返回")
-                time.sleep(TAP_GAP)
-                return
-            code_pos = _find_code_btn(items, nodes)
+            code_pos = _find_code_btn(fresh, fresh_nodes)
             if code_pos is not None:
                 quick.tap2(int(code_pos[0]), int(code_pos[1]))
                 log("  已点「获取验证码」（拆行/变体兜底），立即返回")
