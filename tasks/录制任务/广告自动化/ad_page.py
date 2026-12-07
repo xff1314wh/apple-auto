@@ -86,45 +86,6 @@ def _source_hit(nodes, words, skip_titles=False):
                 return n
     return None
 
-_CONSULT_NOISE = ("时间", "热线", "电话", "邮箱", "工作日", "说明", "详情", "获取", "了解")
-
-def _btn_like(items, words):
-    """词表命中里挑最像按钮的那条：短文案、不含说明词。
-
-    「咨询」是裸词，落地页整句文案里也带它（「获取1V1咨询服务」「在线咨询时间
-    9:00-21:00」）。按子串匹配就会把这句说明当按钮去点，点下去落到白页/别的页，
-    同页的留资表单机会一起丢掉。真按钮文案都很短，长度卡 6 个字足够。
-    """
-    best = None
-    for it in items or []:
-        core = (it.text or "").strip()
-        if not core or len(core) > 6:
-            continue
-        if any(m in core for m in _TITLE_MARKS):
-            continue
-        if any(w in core for w in _CONSULT_NOISE):
-            continue
-        low = core.lower()
-        if not any(kw and kw.lower() in low for kw in words):
-            continue
-        if best is None or len(core) < len((best.text or "").strip()):
-            best = it
-    return best
-
-# 真·咨询入口（带「咨询」字样）：同页有表单时也优先点它
-_CONSULT_CHAT_WORDS = tuple(w for w in CONSULT_ONLY if "咨询" in w)
-
-# 留资 CTA（预约 / 申请）：本身不是会话入口，只在还没看到输入框时用来点开表单
-_CONSULT_LEAD_WORDS = tuple(w for w in CONSULT_ONLY if "咨询" not in w)
-
-def _consult_item(items):
-    """真咨询按钮：会话入口。"""
-    return _btn_like(items, _CONSULT_CHAT_WORDS)
-
-def _lead_btn(items):
-    """留资 CTA：点了进表单，不是会话。"""
-    return _btn_like(items, _CONSULT_LEAD_WORDS)
-
 def _looks_appstore(items):
     """OCR 判定 App Store 产品详情页：右上角有「完成」，且画面带商店特征词。"""
     if not any((it.text or "").strip() == "完成" and it.center[1] < 130 for it in items):
@@ -470,13 +431,10 @@ def classify(items, nodes=None):
     # 之前卡在 >=2 上，这类页面全落 unknown 被空滑当死页处理。
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1:
         return "aggregate"
-    elif _consult_item(items) is not None:
+    elif hit(items, CONSULT_ONLY, skip_titles=True):
         # 只认 OCR 看得见的文字：H5 的 DOM 里常留着一堆隐藏的「咨询」节点，
         # _source_hit 照样匹配得到，于是团购列表页也被判成咨询入口，
         # do_consult 再去点却 OCR 找不到按钮，白等两轮。真按钮一定看得见。
-        return "consult"
-    elif _lead_btn(items) is not None and not _is_lead_form(nodes, items):
-        # 只有「立即预约 / 免费申请」这类 CTA、还没出现输入框：仍要把它点开才能进表单
         return "consult"
     # 只认结构（多条评价 / 多个评分）；「商户」「倾情推荐」「立即领取」这类文案
     # 在单张卡片的详情页里也有，按词表判会把详情页当成列表页去乱点。
@@ -495,7 +453,7 @@ def classify(items, nodes=None):
 
 def _landing_cta(items):
     """页面带明确的落地页 CTA（咨询按钮 / 查看详情）：说明人已经在落地页，不在播放页。"""
-    if _consult_item(items) is not None or _lead_btn(items) is not None:
+    if hit(items, CONSULT_ONLY, skip_titles=True) is not None:
         return True
     return any(any(k in (it.text or "") for k in _DETAIL_ENDS) for it in items)
 
@@ -575,11 +533,7 @@ def identify(page):
     if hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS):
         caps["consult"] = True        # 已经在会话里，按咨询处置
         caps["video"] = False         # 会话页没有倒计时，别在这儿等
-    elif _consult_item(items) is not None:
-        caps["consult"] = True
-    elif not caps["form"] and _lead_btn(items) is not None:
-        # 留资 CTA 只在"还没看到输入框"时算入口；表单已成立就直接填表，
-        # 别再点「立即预约」这种空表提交按钮
+    elif hit(items, CONSULT_ONLY, skip_titles=True):
         caps["consult"] = True
     # 与 classify 的 aggregate 判定保持一致（>=1）：只有一张卡片的详情入口也是列表页，
     # 卡在 >=2 会把「点咨询后进的商户列表页」判成无动作，直接白退，
