@@ -3,7 +3,7 @@
     {
       "name": "快手广告咨询",
       "group": "录制任务",
-      "script": "tasks/录制任务/广告咨询.py",
+      "script": "tasks/录制任务/广告自动化/广告咨询.py",
       "fields": [
         {
           "key": "app",

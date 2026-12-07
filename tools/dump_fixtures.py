@@ -19,7 +19,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE = os.path.join(ROOT, "core")
-TASK = os.path.join(ROOT, "tasks", "录制任务")
+TASK = os.path.join(ROOT, "tasks", "录制任务", "广告自动化")
 for p in (CORE, TASK):
     if p not in sys.path:
         sys.path.insert(0, p)

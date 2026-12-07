@@ -193,7 +193,17 @@ class BrowseInPlaceTest(unittest.TestCase):
         self.assertGreater(calls[0][1], calls[0][3], "第一下必须是上滑")
         self.assertLess(calls[1][1], calls[1][3], "第二下要回滑一点")
         for c in calls:
-            self.assertEqual(c[0], c[2], "只在竖直方向滑，不横划")
+            self.assertLessEqual(abs(c[0] - c[2]), 6, "竖直为主，只允许极小的横向抖动")
+
+    def test_swipe_params_are_randomized(self):
+        ad = H.load_main()
+        calls, _ = self._fake(ad, per_swipe=0.0)
+        for _ in range(6):
+            ad.browse_in_place(swipes=1, quiet=True, pause=0)
+        durs = {c[4] for c in calls}
+        ys = {c[1] for c in calls}
+        self.assertGreater(len(durs), 1, "滑动时长要随机")
+        self.assertGreater(len(ys), 1, "起滑点要随机")
 
     def test_default_budget_is_5s(self):
         import inspect
