@@ -427,9 +427,57 @@ def _is_pay(items):
     """是否停在收银台 / 下单浮层。"""
     return hit(items or [], PAY_WORDS) is not None
 
+_BARE_CONSULT = ("咨询", "咨询TA", "问客服")
+
+
+# 播放页底部是快手广告组件：它自带「免费预约 / 立即预约」预约挂件，
+# 但那不是客服入口，点了只会把 H5 拉起来再退回去，白烧 20 秒。
+# 真要进会话的咨询只认这几个明确客服词（真 H5 落地页同样认）。
+_STRONG_CONSULT = ("立即咨询", "在线咨询", "免费咨询", "咨询客服",
+                   "问客服", "在线客服", "咨询老师")
+
+
+def strong_consult(items):
+    """明确的客服入口；广告组件的「免费预约」不算。"""
+    return hit(items, _STRONG_CONSULT)
+
+
+def consult_cta(items):
+    """挑真正的咨询按钮：无前缀的「咨询」只认右下角那颗浮动球。
+
+    CONSULT_ONLY 里有裸「咨询」，而美团落地页会印「上海汉涛信息咨询有限公司」
+    （11 个字、x≈208）。子串命中后 do_consult 会把公司名当按钮点，点完什么都没
+    发生，日志还显示"点了咨询入口"（真机实测）。
+
+    规则：裸「咨询」必须在屏幕右侧（x>320）且不在标题区（y>150）；
+    带前缀的（立即咨询 / 免费预约 …）照旧直接认。
+    """
+    for it in items or []:
+        t = (it.text or "").strip()
+        if not t or len(t) > 12:
+            continue
+        if t in _BARE_CONSULT:
+            if it.center[0] < 320 or it.center[1] < 150:
+                continue
+            return it
+        if any(w in t for w in CONSULT_ONLY if w not in _BARE_CONSULT):
+            return it
+    return None
+
+
 def _is_goods(items):
-    """是否停在商品广告页 / 商品详情页（有购买动作，一律不点）。"""
-    return hit(items or [], GOODS_WORDS) is not None
+    """是否停在商品广告页 / 商品详情页（有购买动作，一律不点）。
+
+    团购列表页（美团「商户倾情推荐」+ 一排 ￥69.9 / ￥8.9 的商品卡）一个字都不在
+    GOODS_WORDS 里，但每个卡片右侧都有「预约」——点下去就是下单。所以再补一条：
+    一屏出现 >=2 个价格标签就当商品页处理，只滑不点。
+    """
+    items = items or []
+    if hit(items, GOODS_WORDS) is not None:
+        return True
+    prices = [it for it in items
+              if "￥" in (it.text or "") or "¥" in (it.text or "")]
+    return len(prices) >= 2
 
 def _on_player(items):
     """是否已回到播放页：只认顶部快手倒计时胶囊（「Ns后可领取」/「已成功领取」）。
@@ -663,7 +711,7 @@ def identify(page):
     if _appstore_nodes(nodes) or _looks_appstore(items):
         caps["blocked"] = "appstore"
         return caps
-    if hit(items, GOODS_WORDS) or _source_hit(nodes, GOODS_WORDS):
+    if _is_goods(items) or _source_hit(nodes, GOODS_WORDS):
         caps["blocked"] = "goods"
         return caps
     if _looks_rules(items):
@@ -725,15 +773,21 @@ def identify(page):
         caps["consult"] = True        # 真在会话里，按咨询处置
         caps["video"] = False         # 那句「已成功领取」是上一条的残留，别在这儿等倒计时
         is_chat_page = True
-    elif hit(items, CONSULT_ONLY, skip_titles=True):
-        # 「免费预约 / 立即咨询」是真按钮，播放页上也算咨询入口
+    elif consult_cta(items) is not None and (
+            not caps["video"] or strong_consult(items) is not None):
+        # 播放页上那颗「免费预约」是快手广告组件自带的预约挂件，点它只会
+        # 拉起 H5 再退回来。用户口径：播放页只等倒计时，换条只有两个出口，
+        # 所以播放页（video 成立）只认明确客服词；真 H5 落地页（无胶囊）照判。
+        # 裸「咨询」只认右下角浮动球，不认公司名里的「咨询」
         caps["consult"] = True
     # 与 classify 的 aggregate 判定保持一致（>=1）：只有一张卡片的详情入口也是列表页，
     # 卡在 >=2 会把「点咨询后进的商户列表页」判成无动作，直接白退，
     # 商户详情页里那张留资表单就永远点不到。
     # 会话页底部也有「查看详情」快捷按钮，不能据此判列表页；
     # 落地页上的「免费预约」虽然算咨询，但它仍是列表/详情页，照样判 list
+    # 播放页底部广告组件自带「查看详情 / 点击查看更多好物」，那不是列表页；
+    # 判成 list 会让 run_ad 白补一次 source（10 秒），还抢在等倒计时前面。
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1 \
-            and not caps["form"] and not is_chat_page:
+            and not caps["form"] and not is_chat_page and not caps["video"]:
         caps["list"] = True
     return caps

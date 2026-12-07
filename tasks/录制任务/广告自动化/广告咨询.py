@@ -45,7 +45,7 @@ from ad_vocab import (
 from ad_page import (
     configure, hit, _source_hit, _looks_appstore, _is_capsule_text,
     _capsule_from_nodes, _capsule_pending, _has_countdown_capsule, _capsule_item, _countdown_done,
-    _looks_like_player, _on_player, locate_welfare, center_state, _is_center,
+    _looks_like_player, _on_player, locate_welfare, center_state, _is_center, consult_cta, _is_goods, strong_consult,
     _promo_open, classify, identify, is_lead_form,
 )
 
@@ -1881,8 +1881,10 @@ def _residual_landing(items, zone_text=""):
         return False
     if cap is None and not zone_text:
         return False                      # 压根没有胶囊，不归这条管
-    return (hit(items, CONSULT_ONLY, skip_titles=True) is not None
-            or hit(items, _DETAIL_ENDS) is not None)
+    # 只认真正只在 H5 里出现的证据：商品卡 / 明确客服按钮。
+    # 「免费预约」「查看详情」快手广告组件自己也有，播放页上就挂着，
+    # 拿它们当证据会在播放页上一路往后退，最后退到任务中心。
+    return _is_goods(items) or strong_consult(items) is not None
 
 
 def close_ad(max_layers=8):
@@ -2646,7 +2648,7 @@ def do_consult(page):
             return handle_chat()
         log(f"  转化入口点开后判为 {k}，回到常规咨询路径")
 
-    it = hit(page["items"], CONSULT_ONLY)
+    it = consult_cta(page["items"])
     if it is None:
         log("  咨询入口：OCR 没找到，不盲点固定坐标")
         return False
@@ -2655,7 +2657,7 @@ def do_consult(page):
     after = shot_items()
     # 首点常只展开卡片，二次点才真跳；已经在会话里就别再点
     if not _in_chat(after):
-        btn = hit(after, CONSULT_ONLY)
+        btn = consult_cta(after)
         if btn is not None:
             quick.tap2(*[int(v) for v in btn.center])
             time.sleep(1.2)

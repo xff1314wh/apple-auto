@@ -58,9 +58,14 @@ class BaselineTest(unittest.TestCase):
         self.assertTrue(caps["video"], "有倒计时胶囊就是播放页")
         # 这行文案是广告组件的说明文字，不是按钮：判成 consult 会去点它白耗一步
         self.assertFalse(caps["consult"])
-        # 真按钮（免费预约 / 立即咨询）仍要算咨询入口
+        # 播放页底部的「免费预约」是快手广告组件自带的预约挂件，点了只会把 H5
+        # 拉起来再退回去。用户口径：播放页只等倒计时，换条只有两个出口，
+        # 所以播放页（video 成立）上一律不判咨询，留给真 H5 落地页。
         items2 = items + [H.Item("免费预约", (330, 800))]
-        self.assertTrue(self.ad.identify({"items": items2, "nodes": []})["consult"])
+        self.assertFalse(self.ad.identify({"items": items2, "nodes": []})["consult"])
+        # 明确的客服按钮在播放页上仍算咨询入口
+        items3 = items + [H.Item("在线咨询", (330, 800))]
+        self.assertTrue(self.ad.identify({"items": items3, "nodes": []})["consult"])
 
     def test_meituan_lead_has_consult(self):
         """表单和咨询同页时，咨询能力必须成立（否则整条广告只能填表）。"""
@@ -437,10 +442,29 @@ class ChatPageTest(unittest.TestCase):
         self.assertFalse(caps["video"], "「已成功领取」是上一条残留，不能当播放页等倒计时")
         self.assertFalse(caps["list"], "底部「查看详情」是快捷回复，不能判列表页")
 
-    def test_residual_capsule_with_landing_cta(self):
-        """落地页：残留胶囊 + 免费预约 → 还在落地页，close_ad 不许停。"""
+    def test_residual_free_booking_is_not_landing(self):
+        """残留胶囊 + 「免费预约」：这是快手广告组件的预约挂件，就是播放页结算态。
+
+        以前把它当 H5 证据，close_ad 会在播放页上一路后退（H5 关闭 → 左上箭头 →
+        右滑 → 胶囊 ×），最后退到任务中心，白丢一条广告（真机实测 19:17）。
+        """
         items = [H.Item("已成功领取189金币", (113, 79)),
-                 H.Item("免费预约", (207, 760))]
+                 H.Item("免费预约", (207, 862))]
+        self.assertFalse(self.ad._residual_landing(items))
+
+    def test_residual_goods_page_is_landing(self):
+        """团购列表：残留胶囊 + 一排「预约」+ 价格 → 真 H5，必须退出去。"""
+        items = [H.Item("已成功领取301金币", (114, 78)),
+                 H.Item("美团商户倾情推荐", (208, 158)),
+                 H.Item("￥69.9 ￥160", (211, 722)),
+                 H.Item("预约", (344, 735)),
+                 H.Item("￥8.9 ￥1580", (209, 836))]
+        self.assertTrue(self.ad._residual_landing(items))
+
+    def test_residual_strong_consult_is_landing(self):
+        """残留胶囊 + 「在线咨询」：明确的客服按钮只在 H5 上，算落地页。"""
+        items = [H.Item("已成功领取189金币", (113, 79)),
+                 H.Item("在线咨询", (207, 760))]
         self.assertTrue(self.ad._residual_landing(items))
 
     def test_counting_capsule_is_player(self):
