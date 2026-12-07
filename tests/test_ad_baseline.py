@@ -253,5 +253,110 @@ class ConsultPoolTest(unittest.TestCase):
         for t in self.ad.CONSULT_TEXTS:
             self.assertFalse(any(w in t for w in bad), t)
 
+
+class NextAdTest(unittest.TestCase):
+    """next_ad 必须明确回答"到底换没换条"，供 exit_round 判断出口是否成立。"""
+
+    def _stub(self, ad, items_seq, taps):
+        ad.quick = type("Q", (), {"tap2": staticmethod(lambda *a: taps.append(a))})
+        ad.time = type("T", (), {"sleep": staticmethod(lambda s: None),
+                                 "time": staticmethod(lambda: 0.0)})
+        seq = list(items_seq)
+        ad.shot_items = lambda: seq.pop(0) if seq else []
+        ad.log = lambda *a, **k: None
+
+    def test_returns_false_without_capsule(self):
+        ad = H.load_main()
+        self._stub(ad, [[H.Item("任务中心", (200, 60))]], [])
+        ad.close_ad = lambda *a, **k: False      # 退不回播放页也没有胶囊 → 换条失败
+        self.assertIs(ad.next_ad(), False, "没有胶囊必须明确返回 False")
+
+    def test_returns_true_after_capsule_tap(self):
+        ad = H.load_main()
+        self._stub(ad, [[H.Item("已成功领取1073金币", (151, 78))],
+                        [H.Item("领取奖励", (208, 515))]], [])
+        self.assertIs(ad.next_ad(), True)
+
+
+class ExitRoundTest(unittest.TestCase):
+    """一轮的唯一出口：播放页换条 / 任务中心进广告 / 都不成立就交回主循环。"""
+
+    def _ad(self):
+        ad = H.load_main()
+        ad.log = lambda *a, **k: None
+        ad.close_ad = lambda *a, **k: True
+        self.calls = []
+        return ad
+
+    def test_player_path_waits_then_next(self):
+        ad = self._ad()
+        ad.shot_items = lambda: [H.Item("12s后可领取1780金币", (200, 78))]
+        ad._is_center = lambda *a, **k: False
+        ad.wait_countdown = lambda *a, **k: self.calls.append("wait") or True
+        ad.next_ad = lambda *a, **k: self.calls.append("next") or True
+        self.assertTrue(ad.exit_round())
+        self.assertEqual(self.calls, ["wait", "next"])
+
+    def test_center_path_enters_ad(self):
+        ad = self._ad()
+        ad.shot_items = lambda: [H.Item("任务中心", (200, 60))]
+        ad._is_center = lambda *a, **k: True
+        ad.handle_center = lambda *a, **k: self.calls.append("center") or True
+        ad.wait_countdown = lambda *a, **k: self.calls.append("wait") or True
+        ad.next_ad = lambda *a, **k: self.calls.append("next") or True
+        self.assertTrue(ad.exit_round())
+        self.assertEqual(self.calls, ["center"])
+
+    def test_center_failure_is_fatal(self):
+        ad = self._ad()
+        ad.shot_items = lambda: [H.Item("任务中心", (200, 60))]
+        ad._is_center = lambda *a, **k: True
+        ad.handle_center = lambda *a, **k: False
+        self.assertFalse(ad.exit_round(), "弹窗关不掉时必须交回主循环收尾")
+
+    def test_exit_round_never_taps_by_itself(self):
+        """换条只能通过 next_ad / handle_center，出口本身不许直接点屏（购物页风险）。"""
+        ad = self._ad()
+        ad.quick = type("Q", (), {"tap2": staticmethod(
+            lambda *a: (_ for _ in ()).throw(AssertionError("exit_round 不许直接点")))})
+        ad.shot_items = lambda: [H.Item("12s后可领取1780金币", (200, 78))]
+        ad._is_center = lambda *a, **k: False
+        ad.wait_countdown = lambda *a, **k: True
+        ad.next_ad = lambda *a, **k: True
+        self.assertTrue(ad.exit_round())
+
+    def test_close_failure_is_fatal(self):
+        ad = self._ad()
+        ad.close_ad = lambda *a, **k: False
+        ad.next_ad = lambda *a, **k: self.calls.append("next") or True
+        self.assertFalse(ad.exit_round())
+        self.assertNotIn("next", self.calls)
+
+
+class RunAdStatusTest(unittest.TestCase):
+    """run_ad 必须用返回值告诉主循环：我换好条了 / 你来换 / 超时了。"""
+
+    def _ad(self):
+        ad = H.load_main()
+        ad.ensure_unlocked = lambda: None
+        ad.ensure_chain = lambda: None
+        ad._back_to_ks = lambda: True
+        ad.log = lambda *a, **k: None
+        ad.observe = lambda **k: {"items": [], "nodes": [], "ocr": "", "src": "",
+                                  "platform": "ks", "bundle": "nebula"}
+        return ad
+
+    def test_timeout_when_budget_spent(self):
+        ad = self._ad()
+        ad.AD_BUDGET = 0.0
+        self.assertEqual(ad.run_ad(1), "timeout")
+
+    def test_no_action_ends_with_done(self):
+        """认不出的页连续两次 → 返回 done，把换条留给 exit_round。"""
+        ad = self._ad()
+        ad.humanize_unknown = lambda *a, **k: None
+        ad.return_to_chain = lambda *a, **k: True
+        self.assertEqual(ad.run_ad(1), "done")
+
 if __name__ == "__main__":
     unittest.main()

@@ -2253,6 +2253,8 @@ def next_ad():
 
     胶囊被视频画面遮住时 OCR 读不到，原来直接点写死的 C_CAPSULE_X 会落在画面中央，
     把播放点成暂停并弹出「继续观看」。识别不到就不点，让调用方去恢复/跳过。
+
+    :return: True 已点掉胶囊并完成接续；False 没识别到胶囊 / 不在播放页 / 退不回来
     """
     items = shot_items()
     if _resume_play(items):
@@ -2286,7 +2288,7 @@ def next_ad():
                 log(f"  弹出「再看1个」浮层，点「领取奖励」接下一 {C_WATCH_PROMO_REWARD}")
                 quick.tap2(*C_WATCH_PROMO_REWARD)
                 time.sleep(POST_OPEN + 0.8)
-            return
+            return True
         if not _looks_like_player(items):
             # 收益页 / 任务中心这类页也会走到这里，盲目点顶部会点出别的页面
             log("  当前页不像播放页，先退回播放页再切条")
@@ -2297,12 +2299,12 @@ def next_ad():
                     _x2, _y2 = _capsule_close_pos(_cap2)
                     quick.tap2(int(_x2), int(_y2))
                     time.sleep(POST_OPEN)
-                    return
+                    return True
             log("  退回来也没有胶囊，本轮不切条")
-            return
+            return False
         log("  没识别到倒计时胶囊（多半被视频大字挡住），按顶部候选位试关")
         _capsule_tap_fallback(items)
-        return
+        return True          # 盲点已尝试，成不成交给下一轮 observe 判
     x, y = _capsule_close_pos(cap)
     quick.tap2(int(x), int(y))
     time.sleep(POST_OPEN)
@@ -2330,6 +2332,7 @@ def next_ad():
         # 找不到领取按钮就别按固定坐标乱点：商品/收银台页那一带全是可下单区域
         log("  没找到「领取奖励」按钮，跳过领取，不乱点")
     time.sleep(POST_OPEN)
+    return True
 
 
 def _live_promo_alive(items=None, nodes=None):
@@ -2434,7 +2437,7 @@ def _goto_center(tries=2):
 #
 # 时间预算：每个动作开始前先看剩余预算，不够就不开始。宁可少做一个转化，
 # 绝不做半截（半填的表单比没填更糟：可能提交空表 / 卡在键盘态）。
-AD_BUDGET = 150.0        # 单条广告总预算（秒）
+AD_BUDGET = 240.0        # 单条广告总预算（秒）：4 分钟
 CONSULT_BUDGET = 30.0    # 咨询动作预算：点开 + 发话术 + 退
 FORM_BUDGET = 70.0       # 留资表单预算（字段多，给足）
 RESERVE_BUDGET = 30.0    # 留给「等倒计时 + 领取」的保底，任何转化都不能吃掉
@@ -2654,8 +2657,31 @@ def return_to_chain(ad=None):
     return True
 
 
+def exit_round():
+    """一轮的唯一换条出口：把页面落到"下一条广告"上，为下一轮准备起点。
+
+    合法起点只有两个：任务中心（点「领福利」进广告）、播放页（等完倒计时 → 点胶囊 ×
+    接下一集）。所以先 close_ad 归位——它第一帧就会判，如果人已经在播放页，一拍即回，
+    不会多点一下；只有停在上轮遗留的落地页 / 列表页 / 第三方 App 时才真的逐层退。
+
+    商品页 / 收银台也走这条：close_ad 退回播放页之后才允许点胶囊，绝不在购物页上点。
+
+    :return: True 已站在下一条广告上；False 退不回去 / 任务中心点不进，主循环收尾
+    """
+    if not close_ad():
+        return False
+    items = shot_items()
+    if _is_center(items):
+        return bool(handle_center())
+    wait_countdown()
+    return bool(next_ad())
+
+
 def run_ad(round_no):
     """一条广告的状态机：观察 → 认能力 → 做一件 → 再观察。
+
+    :return: "advanced" 本条看完且已接上下一条；"done" 本条处理完、换条交给 exit_round；
+             "timeout" 单条预算 AD_BUDGET 跑满
 
     和旧 run_once 的区别：
       1. 每步只做一件事，做完必须重新 observe，不靠一次 if-else 走到底；
@@ -2666,7 +2692,7 @@ def run_ad(round_no):
     ensure_unlocked()
     if not _back_to_ks():
         log("  切不回目标 App，本轮跳过")
-        return
+        return "done"
     ensure_chain()
 
     t0 = time.time()
@@ -2681,13 +2707,16 @@ def run_ad(round_no):
         return AD_BUDGET - (time.time() - t0)
 
     for step in range(MAX_STEPS):
+        if left() <= 0:
+            log(f"  本条广告跑满 {AD_BUDGET:.0f}s，本轮超时")
+            return "timeout"
         page = observe()
 
         if page["platform"] != "ks":
             log(f"  前台 {page['bundle'] or '未知'}，先切回 {TASK_BUNDLE}")
             if not _back_to_ks():
                 log("  切不回来，本轮跳过")
-                return
+                return "done"
             continue
 
         if not page["items"] and not page["nodes"]:
@@ -2733,8 +2762,7 @@ def run_ad(round_no):
             repeat += 1
             if repeat >= 3:
                 log("  同一页面连续 3 次没变化，本轮收工")
-                return_to_chain(ad)
-                return
+                return "done"
         else:
             last_key, repeat = _key, 0
 
@@ -2777,12 +2805,8 @@ def run_ad(round_no):
                     log("  pay 页：不点任何内容，先退回播放页再等倒计时")
                 # 团购/收银台是 H5 里的一层：不先退出去，倒计时胶囊永远读不到，
                 # 等满超时再 next_ad 也是空转，下一轮还是同一条广告（看着就是死循环）。
-                if not close_ad():
-                    log("  退不回播放页，本轮结束，留给下一轮重试")
-                    return
-                wait_countdown()
-                next_ad()
-                return
+                # 换条统一交给本轮收尾 exit_round：这里只标记"这条处理完了"
+                return "done"
             if caps["blocked"] == "appstore":
                 close_appstore(page["items"], page["nodes"])
                 continue
@@ -2811,7 +2835,7 @@ def run_ad(round_no):
             else:
                 log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
                 if not return_to_chain(ad):
-                    return
+                    return "done"
             continue
 
         if caps["form"] and ad["form"] < MAX_FORM:
@@ -2822,7 +2846,7 @@ def run_ad(round_no):
             else:
                 log(f"  留资页：剩余 {left():.0f}s 不够填表，跳过，保链优先")
                 if not return_to_chain(ad):
-                    return
+                    return "done"
             continue
 
         if caps["video"]:
@@ -2832,7 +2856,7 @@ def run_ad(round_no):
                     continue
                 # 两帧没胶囊：多半退到中间层了，退回链上重来（不算等过）
                 if not return_to_chain(ad):
-                    return
+                    return "done"
                 continue
             # 播完后盖的「额外金币」弹层会挡住切条，有就领（15s），没有立即返回；
             # 预算不够就直接跳过，别为额外金币把这一条拖到超时
@@ -2853,18 +2877,15 @@ def run_ad(round_no):
                 ad["claimed"] = False
                 continue
             if hit(after, ["已成功领取"]) is not None:
-                log("  还在已结算页，没切到下一条，退回链上重试")
-                return_to_chain(ad)
-                return
+                log("  还在已结算页，没切到下一条，交给收尾换条")
+                return "done"
             log(f"--- 第 {round_no} 轮结束 ---")
-            return
+            return "advanced"
 
         if caps["list"]:
             if only_live_cards(page["items"]):
-                log("  卡片全是直播入口，等倒计时后下一条")
-                wait_countdown()
-                next_ad()
-                return
+                log("  卡片全是直播入口，本轮收工交给收尾换条")
+                return "done"
             if not tap_in_aggregate(page["items"]):
                 do_browse(page, 1)
             continue
@@ -2874,22 +2895,20 @@ def run_ad(round_no):
         if caps["consult"] or caps["form"]:
             log("  转化已做过，剩余入口忽略，直接回链")
             if not return_to_chain(ad):
-                return
+                return "done"
             continue
 
         unknown_hits += 1
         if unknown_hits >= 2:
             log("  连续两页都认不出，本轮收工")
-            return_to_chain(ad)
-            return
+            return "done"
         log("  没有可做的动作，拟人浏览后退回广告链")
         humanize_unknown(f"未知页 第{unknown_hits}次")
         if not return_to_chain(ad):
-            return
+            return "done"
 
     log(f"  步数用完（{MAX_STEPS} 步 / 剩{left():.0f}s），本轮收工")
-    return_to_chain(ad)
-    log(f"--- 第 {round_no} 轮结束 ---")
+    return "done"
 
 
 
@@ -2980,9 +2999,16 @@ def main():
                 break
             rounds += 1
             try:
-                run_once(rounds)
+                status = run_once(rounds)
             except Exception as e:
                 log(f"第 {rounds} 轮异常：{type(e).__name__}: {str(e)[:90]}")
+                status = "done"
+            if status == "timeout":
+                print(f"第 {rounds} 轮超时（{AD_BUDGET:.0f}s），收尾退出", flush=True)
+                break
+            if status != "advanced" and not exit_round():
+                print(f"第 {rounds} 轮找不到换条出口，收尾退出", flush=True)
+                break
             if max_rounds and rounds >= max_rounds:
                 break
             time.sleep(ROUND_GAP)
