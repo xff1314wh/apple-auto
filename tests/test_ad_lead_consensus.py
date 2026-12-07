@@ -3,6 +3,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _helper as H
@@ -123,29 +124,39 @@ class DoFormTest(unittest.TestCase):
 
 
 class LeadFillGuardTest(unittest.TestCase):
-    """填写模块入口安全闸门：非表单页零点击退出。"""
-
-    def _bind_stubs(self, ad, items_seq):
-        al = ad._ad_lead
-        taps = []
-        al.quick = type("Q", (), {"tap2": staticmethod(lambda *a: taps.append(a)),
-                                  "keyboard_shown": staticmethod(lambda: False)})
-        al.shot_items = lambda: items_seq.pop(0) if items_seq else []
-        al._xml_nodes = lambda: []
-        al.log = lambda *a, **k: None
-        al.GUARD = type("G", (), {"check_and_handle": staticmethod(lambda *a: None)})
-        return al, taps
+    """填写模块入口安全闸门：不是表单页就零点击退出，并返回结构化原因。"""
 
     def test_guard_bails_without_any_tap(self):
+        import ad_flow.actions as actions
+        import ad_flow.collect as collect
+        import ad_flow.pops as pops
+
         ad = H.load_main()
-        al, taps = self._bind_stubs(ad, [[H.Item("全部分类", (100, 200)),
-                                          H.Item("综合", (200, 200)),
-                                          H.Item("免费预约", (207, 760))]])
-        gate_calls = []
-        al.is_lead_form = lambda items, nodes: gate_calls.append(1) or False
-        self.assertFalse(al.handle_lead())
+        al = ad._ad_lead
+        items = [H.Item("全部分类", (100, 200)), H.Item("综合", (200, 200)),
+                 H.Item("免费预约", (207, 760))]
+        taps, gate_calls = [], []
+
+        patchers = [
+            mock.patch.object(collect, "shot_items", lambda *a, **k: list(items)),
+            mock.patch.object(collect, "nodes", lambda *a, **k: []),
+            mock.patch.object(pops, "dismiss", lambda *a, **k: False),
+            mock.patch.object(actions, "tap", lambda *a, **k: taps.append(a)),
+            mock.patch.object(al, "is_lead_form",
+                              lambda its, nds: gate_calls.append(1) or False),
+        ]
+        for p in patchers:
+            p.start()
+        try:
+            r = al.handle_lead()
+        finally:
+            for p in reversed(patchers):
+                p.stop()
+
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "no_form")
         self.assertEqual(taps, [], "误判页一次都不许点")
-        self.assertEqual(len(gate_calls), 1, "入口必须先过共识裁决闸门")
+        self.assertEqual(len(gate_calls), 1, "入口必须先过表单判定闸门")
 
 
 class ResumePopupTest(unittest.TestCase):

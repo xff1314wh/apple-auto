@@ -40,6 +40,7 @@ from ad_vocab import (
     _CHAT_WORDS, _PHONE_WORDS, _EMPTY_WORDS, _RULES_WORDS, _CAPSULE_COUNT_RE,
     RESUME_WORDS, WATCH_PROMO_WORDS, PAY_WORDS, GOODS_WORDS, _WELFARE_BTNS,
     AGREEMENT_WORDS, FORM_SUBMIT_WORDS, FORM_FIELD_LABELS, LIST_FILTER_WORDS,
+    _AD_ICON_WORDS,
 )
 
 from ad_page import (
@@ -458,7 +459,6 @@ def close_appstore(items=None, nodes=None):
     return True
 
 
-_AD_ICON_WORDS = ("negative", "feedback", "report", "warn", "alert", "info", "more", "share")
 
 
 # 占位特征词：旁挂文字只有含这些才视为输入框占位，避免误关联到标题 / 评分
