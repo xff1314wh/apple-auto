@@ -349,11 +349,3 @@ def handle_lead():
     log.log("四屏走完没找到提交按钮", page=PAGE, act="submit")
     return _result(False, "submit_missing", filled_names)
 
-# ---------------------------------------------------------------- 兼容期垫片
-def bind(_namespace):
-    """旧接口占位：老主文件末尾还调 ad_lead.bind(globals())。
-
-    新代码一律显式 import（见文件头），不再往 globals 里塞函数。
-    主文件瘦身那一步做完、把这行调用删掉之后，这个函数一起删。
-    """
-    return None

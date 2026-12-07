@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.join(ROOT, "core"))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import ad_lead as _ad_lead
+from ad_flow import actions as _actions, engine as _engine
 
 from ad_vocab import (
     FIELD_PHONE, FIELD_NAME, FIELD_SKIP, SUBMIT_WORDS, ROW_TOL, _KS_WEB_WORDS,
@@ -2814,250 +2815,27 @@ def exit_round():
 
 
 def run_ad(round_no):
-    """一条广告的状态机：观察 → 认能力 → 做一件 → 再观察。
+    """一条广告 = 一次引擎跑完。真正的状态机在 ad_flow.engine。
 
-    :return: "advanced" 本条看完且已接上下一条；"done" 本条处理完、换条交给 exit_round；
-             "timeout" 单条预算 AD_BUDGET 跑满
-
-    和旧 run_once 的区别：
-      1. 每步只做一件事，做完必须重新 observe，不靠一次 if-else 走到底；
-      2. 转化进度记在 ad 里，跳第三方 App 再切回来也不丢；
-      3. 有步数上限和总时长预算，认不出的页面不会空转。
+    这里只做三件事：解锁、把目标 App 交给动作层、把引擎结果翻成老调用方认识的字符串。
+    返回："done" 本条处理完；"timeout" 本条跑满预算或卡死，main 会清后台重拉。
     """
-    log(f"--- 第 {round_no} 轮开始 ---")
+    log("--- 第 %d 轮开始 ---" % round_no)
     ensure_unlocked()
     if not _back_to_ks():
         log("  切不回目标 App，本轮跳过")
         return "done"
-    ensure_chain()
-
-    t0 = time.time()
-    ad = {"round": round_no, "consult": 0, "form": 0,
-          "waited": False, "claimed": False}
-    unknown_hits = 0
-    last_key, repeat = None, 0
-    src_fill = 0        # 本广告已补拉 source 的次数（一次 10 秒，最多两次）
-    t_step = time.time()
-
-    def left():
-        return AD_BUDGET - (time.time() - t0)
-
-    for step in range(MAX_STEPS):
-        if left() <= 0:
-            log(f"  本条广告跑满 {AD_BUDGET:.0f}s，本轮超时")
-            return "timeout"
-        page = observe()
-
-        if page["platform"] != "ks":
-            log(f"  前台 {page['bundle'] or '未知'}，先切回 {TASK_BUNDLE}")
-            if not _back_to_ks():
-                log("  切不回来，本轮跳过")
-                return "done"
-            continue
-
-        if not page["items"] and not page["nodes"]:
-            time.sleep(POLL_GAP)
-            continue
-
-        # 弹窗 / 暂停 / 系统 Alert：先解掉，页面变了就重新观察，不在旧帧上硬判
-        # 异常层统一入口：系统弹窗 / 挽留弹窗 / 营销浮层都从这里过一遍，
-        # 不再各处自己拼。挽留弹窗一旦漏掉，广告会被整条关掉导致本轮无法换条。
-        acted = False
-        if _hold_seconds(page["items"]) is not None:
-            # 「再看Ns」挽留弹窗：说明倒计时压根没走完，之前的"等过了"作废
-            ad["waited"] = False
-        if handle_popup(page["items"], kinds=("resume", "location", "notify", "paste"),
-                        verify=False):
-            acted = True
-        if open_popup_main(page["items"]):
-            acted = True
-        GUARD.check_and_handle(page["items"])
-        if acted:
-            continue
-
-        caps = identify(page)
-
-        # 落地页候选（有咨询 / 详情 / 表单入口）值得花一次 source：留资表单必须靠
-        # 结构识别，这是重点路径，不能为省 10 秒漏掉一条；认不出的页面也补一次精判。
-        # 每条广告最多补两次，播放页（只有 video）不补。
-        _todo = ((caps["form"] and ad["form"] < MAX_FORM)
-                 or (caps["consult"] and ad["consult"] < MAX_CONSULT)
-                 or caps["list"]
-                 or not (caps["center"] or caps["video"] or caps["blocked"]
-                         or caps["consult"] or caps["form"] or caps["list"]))
-        if not page["nodes"] and _todo and src_fill < 2:
-            src_fill += 1
-            log("  补一次 source 精判")
-            page = observe(need_nodes=True)
-            caps = identify(page)
-
-        # 同一组能力连续 3 次没变 = 动作没生效（弹窗关不掉 / 返回点不动），
-        # 再试只是白烧预算，直接收工去下一条
-        _key = (caps["center"], caps["video"], caps["consult"], caps["form"],
-                caps["list"], caps["promo"], caps["blocked"])
-        if _key == last_key:
-            repeat += 1
-            if repeat >= 3:
-                log("  同一页面连续 3 次没变化，本轮收工")
-                return "done"
-        else:
-            last_key, repeat = _key, 0
-
-        _dt = time.time() - t_step
-        t_step = time.time()
-        log(f"  [第{step + 1}步 剩{left():.0f}s 上步{_dt:.1f}s] center={int(caps['center'])} "
-            f"video={int(caps['video'])} consult={int(caps['consult'])} "
-            f"form={int(caps['form'])} list={int(caps['list'])} "
-            f"blocked={caps['blocked'] or '-'}")
-
-        if caps["promo"]:
-            # GUARD 可能已经把这个浮层点掉了，旧帧不能直接用：先确认还在，
-            # 否则固定坐标会落在页面中央（那儿常常是「在线咨询」）
-            now = observe()
-            if not _promo_open(now["items"], now["nodes"]):
-                log("  浮层已消失，重新观察")
-                continue
-            do_promo(now)
-            # 接的是新一条广告：本条的等待 / 领取进度作废，预算重新计时
-            ad = {"round": round_no, "consult": 0, "form": 0,
-                  "waited": False, "claimed": False, "entered": False}
-            t0 = time.time()
-            last_key, repeat = None, 0
-            src_fill = 0
-            continue
-
-        if caps["center"]:
-            handle_center()
-            continue
-
-        if caps["blocked"]:
-            if caps["blocked"] in ("pay", "goods"):
-                if caps["blocked"] == "goods":
-                    # 商品 / 团购页也当"看一眼"：上下滑两轮，节奏放慢，只滑不点。
-                    # 页面上全是「立即抢购」「加入购物车」，任何点击都可能是下单。
-                    browse_in_place(swipes=2, quiet=True, pause=0.3,
-                                    max_seconds=5.0)
-                    log("  goods 页：只滑动浏览，不点任何按钮，随后退回播放页")
-                else:
-                    log("  pay 页：不点任何内容，先退回播放页再等倒计时")
-                # 团购/收银台是 H5 里的一层：不先退出去，倒计时胶囊永远读不到，
-                # 等满超时再 next_ad 也是空转，下一轮还是同一条广告（看着就是死循环）。
-                # 换条统一交给本轮收尾 exit_round：这里只标记"这条处理完了"
-                return "done"
-            if caps["blocked"] == "appstore":
-                close_appstore(page["items"], page["nodes"])
-                continue
-            handle_block(caps["blocked"], page)
-            continue
-
-        # —— 转化（重点）：咨询 > 留资。两个都做，各限一次 ——
-        # 同一页两者都成立时先走咨询：落地页常把「咨询」做成右浮球/底部按钮，
-        # 而表单只是同一页里的手机号框；先填表会把咨询入口一起带走（页面跳走后
-        # 回来已是别的页），咨询这一步就永远做不成。
-        # 预算不够就整条跳过，不做半截；剩下的时间留给等倒计时和领取，保证链不断
-        # 播放页上那颗「查看详情 / 咨询」是进落地页的门，要点；但一条广告只点开一次：
-        # 填完表退回播放页后再点，就是把同一条广告的详情页又拉一遍（实测第3步）。
-        if caps["consult"] and ad["consult"] < MAX_CONSULT \
-                and not (caps["video"] and ad.get("entered")):
-            if caps["video"]:
-                ad["entered"] = True
-            if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
-                if do_consult(page):
-                    ad["consult"] += 1   # 真进会话/发过话术才算做过
-                    return_to_chain(ad)
-                # 咨询没做成：点「在线咨询」常落到商户聚合列表页 / 空页。
-                # 以前无条件退回，等于把这条广告白扔；留在页上重判，
-                # 列表页会走 tap_in_aggregate 进商户详情，那儿才是留资表单的门。
-                # 失败不扣配额（否则第 2 步就被判「转化已做过」直接扔回链）；连错两次才放过
-                ad["consult_try"] = ad.get("consult_try", 0) + 1
-                if ad["consult_try"] >= 2:
-                    ad["consult"] = MAX_CONSULT
-                    log("  咨询入口连点两次没进会话，本条放弃咨询")
-                continue
-            else:
-                log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
-                if not return_to_chain(ad):
-                    return "done"
-            continue
-
-        if caps["form"] and ad["form"] < MAX_FORM:
-            if left() >= FORM_BUDGET + RESERVE_BUDGET:
-                ad["form"] += 1
-                do_form(page)
-                return_to_chain(ad)
-            else:
-                log(f"  留资页：剩余 {left():.0f}s 不够填表，跳过，保链优先")
-                if not return_to_chain(ad):
-                    return "done"
-            continue
-
-        if caps["video"]:
-            if not ad["waited"]:
-                if do_wait(page):
-                    ad["waited"] = True
-                    continue
-                # 两帧没胶囊：多半退到中间层了，退回链上重来（不算等过）
-                if not return_to_chain(ad):
-                    return "done"
-                continue
-            # 播完后盖的「额外金币」弹层会挡住切条，有就领（15s），没有立即返回；
-            # 预算不够就直接跳过，别为额外金币把这一条拖到超时
-            if left() >= 25.0:
-                claim_extra_coin(page["items"])
-            do_claim(page)
-            ad["claimed"] = True
-            after = shot_items()
-            if _hold_seconds(after) is not None:
-                log("  倒计时还没走完，等够秒数再领，不结束本轮")
-                _resume_hold(after)
-                ad["waited"] = False
-                continue
-            if _promo_open(after):
-                log("  点完胶囊弹「再看1个」浮层，点领取奖励接下一集")
-                do_promo({"items": after, "nodes": []})
-                ad["waited"] = False
-                ad["claimed"] = False
-                continue
-            if hit(after, ["已成功领取"]) is not None:
-                log("  还在已结算页，没切到下一条，交给收尾换条")
-                return "done"
-            log(f"--- 第 {round_no} 轮结束 ---")
-            return "advanced"
-
-        if caps["list"]:
-            if only_live_cards(page["items"]):
-                log("  卡片全是直播入口，本轮收工交给收尾换条")
-                return "done"
-            if not tap_in_aggregate(page["items"]):
-                do_browse(page, 1)
-            continue
-
-        # 转化已经做完，页面上只剩残留的咨询 / 表单入口：不要浏览 ——
-        # 上下滑会把已经回到的播放页滑走，这条广告就白看了。直接回链等倒计时。
-        # 已经在播放页（胶囊/倒计时在）时不要回链：close_ad 一眼就判"已在播放页"
-        # 直接 return，页面一步没动，连着 3 步就是"同一页面连续没变化"收工。
-        # 交给下面的 video 分支正常等倒计时 / 领金币。
-        if (caps["consult"] or caps["form"]) and not caps["video"]:
-            log("  转化已做过，剩余入口忽略，直接回链")
-            if not return_to_chain(ad):
-                return "done"
-            continue
-
-        unknown_hits += 1
-        if unknown_hits >= 2:
-            log("  连续两页都认不出，本轮收工")
-            return "done"
-        log("  没有可做的动作，拟人浏览后退回广告链")
-        _txt = " / ".join(i.text for i in page["items"] if (i.text or "").strip())[:90]
-        log(f"  页面文字：{_txt}")
-        humanize_unknown(f"未知页 第{unknown_hits}次")
-        if not return_to_chain(ad):
-            return "done"
-
-    log(f"  步数用完（{MAX_STEPS} 步 / 剩{left():.0f}s），本轮收工")
+    _actions.set_target(TASK_BUNDLE)
+    r = _engine.run_ad(TASK_BUNDLE, round_no)
+    ad = r.get("ad") or {}
+    log("  第 %d 轮结束：ok=%s reason=%s 步数=%d 错误=%d 条"
+        % (round_no, r.get("ok"), r.get("reason"),
+           len(ad.get("route") or []), len(ad.get("errors") or [])))
+    for e in (ad.get("errors") or [])[:5]:
+        log("    ! %s" % e, tag="ERR")
+    if r.get("reason") in ("budget", "steps", "no_player", "background"):
+        return "timeout"
     return "done"
-
-
 
 
 def run_once(round_no):
@@ -3212,9 +2990,7 @@ def main():
 
 
 # 判定层的外部数据源：source 节点 + 顶部胶囊条 OCR
-configure(nodes_fn=_xml_nodes, zone_fn=_capsule_zone_text)
 
-_ad_lead.bind(globals())   # 用 globals 而非 sys.modules：非脚本方式加载也不会 KeyError
 
 
 if __name__ == "__main__":

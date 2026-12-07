@@ -159,20 +159,18 @@ class VocabSingleSourceTest(unittest.TestCase):
 class ConversionPriorityTest(unittest.TestCase):
     """转化分支的顺序是策略，必须被测试钉住：consult 先于 form。"""
 
-    def test_consult_branch_before_form(self):
-        import ast
-        with open(H.MAIN, encoding="utf-8") as f:
-            tree = ast.parse(f.read())
-        run_ad = next(n for n in tree.body
-                      if isinstance(n, ast.FunctionDef) and n.name == "run_ad")
-        line = {}
-        for node in ast.walk(run_ad):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                line.setdefault(node.func.id, node.lineno)
-        self.assertIn("do_consult", line)
-        self.assertIn("do_form", line)
-        self.assertLess(line["do_consult"], line["do_form"],
-                        "同一页两者都成立时，咨询必须先于留资")
+    def test_landing_tries_consult_before_scroll(self):
+        import inspect
+        import ad_flow.pages.landing as landing
+        body = inspect.getsource(landing.act)
+        self.assertIn("open_consult", body)
+        self.assertLess(body.index("open_consult"), body.index("swipe"),
+                        "落地页必须先试咨询，再下滑找表单")
+
+    def test_chat_page_wins_over_form_in_registry(self):
+        import ad_flow.registry as registry
+        self.assertLess(registry.ORDER.index("chat"), registry.ORDER.index("form"),
+                        "同一帧既是会话又是表单时，先做咨询")
 
 
 class BrowseInPlaceTest(unittest.TestCase):
@@ -376,46 +374,59 @@ class ExitRoundTest(unittest.TestCase):
 
 
 class RunAdStatusTest(unittest.TestCase):
-    """run_ad 必须用返回值告诉主循环：我换好条了 / 你来换 / 超时了。"""
+    """engine.run_ad 必须用返回值说清楚：看完 / 超预算 / 卡死。"""
 
-    def _ad(self):
-        ad = H.load_main()
-        ad.ensure_unlocked = lambda: None
-        ad.ensure_chain = lambda: None
-        ad._back_to_ks = lambda: True
-        ad.log = lambda *a, **k: None
-        ad.observe = lambda **k: {"items": [], "nodes": [], "ocr": "", "src": "",
-                                  "platform": "ks", "bundle": "nebula"}
-        return ad
+    def _run(self, pages, budget=240):
+        from unittest import mock
+        import ad_flow.actions as actions
+        import ad_flow.collect as collect
+        import ad_flow.engine as engine
+        import ad_flow.pops as pops
+        import ad_flow.recover as recover
+        import ad_flow.registry as registry
+
+        seq = list(pages)
+
+        def fake_match(frame, ad):
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+
+        frame = {"items": [H.Item("测试占位", (200, 300))], "nodes": [], "ocr": "", "src": "",
+                 "bundle": "com.kuaishou.nebula", "platform": "ks"}
+        with mock.patch.object(registry, "match", fake_match), \
+                mock.patch.object(collect, "frame", lambda *a, **k: dict(frame)), \
+                mock.patch.object(recover, "recover", lambda *a, **k: True), \
+                mock.patch.object(pops, "dismiss", lambda *a, **k: False), \
+                mock.patch.object(actions, "guard", lambda *a, **k: True), \
+                mock.patch.object(actions, "sleep", lambda *a, **k: None), \
+                mock.patch.object(collect, "shot_items", lambda *a, **k: []):
+            return engine.run_ad("com.kuaishou.nebula", 1, budget=budget)
 
     def test_timeout_when_budget_spent(self):
-        ad = self._ad()
-        ad.AD_BUDGET = 0.0
-        self.assertEqual(ad.run_ad(1), "timeout")
+        r = self._run([_FakePage("player", "next")], budget=0)
+        self.assertEqual(r["reason"], "budget")
 
-    def test_player_card_cta_enters_landing_once(self):
-        """播放页卡片的「查看详情」要点开一次；已经进过就不再点。"""
-        ad = self._ad()
-        ad.observe = lambda **k: {"items": [H.Item("12s后可领取1666金币", (186, 78))],
-                                  "nodes": [], "ocr": "", "src": "",
-                                  "platform": "ks", "bundle": "nebula"}
-        ad.identify = lambda page: {"center": 0, "video": 1, "consult": 1, "form": 0,
-                                    "list": 0, "promo": 0, "blocked": None}
-        hits = []
-        ad.do_consult = lambda p: hits.append(1) or False
-        ad.wait_countdown = lambda: True
-        ad.claim_extra_coin = lambda items: None
-        ad.do_claim = lambda page: True
-        # 页面不变会触发"连续 3 次没变化"收工，属正常
-        self.assertIn(ad.run_ad(1), ("done", "advanced"))
-        self.assertEqual(len(hits), 1, "同一条广告只能点开一次卡片入口")
+    def test_player_done_finishes_round(self):
+        r = self._run([_FakePage("player", "done")])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["reason"], "finished")
 
-    def test_no_action_ends_with_done(self):
-        """认不出的页连续两次 → 返回 done，把换条留给 exit_round。"""
-        ad = self._ad()
-        ad.humanize_unknown = lambda *a, **k: None
-        ad.return_to_chain = lambda *a, **k: True
-        self.assertEqual(ad.run_ad(1), "done")
+    def test_unknown_repeated_gives_up(self):
+        r = self._run([_FakePage("unknown", "fail")])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "unknown_stuck")
+
+
+class _FakePage(object):
+    def __init__(self, name, result):
+        self.NAME = name
+        self._result = result
+
+    def match(self, frame, ad):
+        return True
+
+    def act(self, frame, ad):
+        return self._result
+
 
 if __name__ == "__main__":
     unittest.main()

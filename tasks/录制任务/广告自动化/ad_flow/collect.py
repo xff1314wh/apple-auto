@@ -123,3 +123,9 @@ def frame(need_nodes=False, target_bundle=None):
         "bundle": bundle or "",
         "platform": platform_of(bundle, target_bundle),
     }
+
+# 判定层（ad_page）要的两路证据只有这里能拿到：source 节点、顶部胶囊条 OCR。
+# 在这里注入一次，页面/引擎/表单都不用再手工 configure。
+import ad_page as _ad_page          # noqa: E402
+
+_ad_page.configure(nodes_fn=nodes, zone_fn=zone_text)
