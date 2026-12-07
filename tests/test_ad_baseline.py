@@ -80,6 +80,33 @@ class PureFuncTest(unittest.TestCase):
         self.assertIs(self.ad.hit(items, ["立即预约"]), items[0])
         self.assertIs(self.ad.hit(items, ["立即预约", "咨询"], skip_titles=True), items[1])
 
+    def test_consult_ignores_long_sentence(self):
+        """整句文案里带「咨询」不算按钮：实测点到它会把表单页点成 unknown。"""
+        items = [H.Item("获取1V1咨询服务", (200, 620)),
+                 H.Item("在线咨询时间 9:00-21:00", (200, 700))]
+        self.assertIsNone(self.ad._consult_item(items))
+
+    def test_consult_ball_still_wins(self):
+        items = [H.Item("获取1V1咨询服务", (200, 620)),
+                 H.Item("咨询", (380, 800))]
+        self.assertIs(self.ad._consult_item(items), items[1])
+
+    def test_form_page_does_not_take_lead_cta_as_consult(self):
+        """已有输入框的表单页：consult 必须为假，让填表分支先跑。"""
+        items = [H.Item("获取1V1咨询服务", (200, 620)),
+                 H.Item("立即预约", (200, 760))]
+        nodes = [{"type": "XCUIElementTypeTextField", "name": "手机号",
+                  "value": "", "placeholder": "请输入手机号"}]
+        caps = self.ad.identify({"items": items, "nodes": nodes})
+        self.assertFalse(caps["consult"])
+        self.assertTrue(caps["form"])
+        self.assertEqual(self.ad.classify(items, nodes), "lead")
+
+    def test_lead_cta_still_entry_without_form(self):
+        """还没有输入框时，「立即预约」仍要算入口，点开才进得了表单。"""
+        caps = self.ad.identify({"items": [H.Item("立即预约", (200, 760))], "nodes": []})
+        self.assertTrue(caps["consult"])
+
     def test_source_hit(self):
         nodes = [{"type": "XCUIElementTypeButton", "name": "立即抢购",
                   "value": "", "placeholder": ""}]

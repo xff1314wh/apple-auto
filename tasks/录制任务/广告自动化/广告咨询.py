@@ -45,6 +45,7 @@ from ad_page import (
     configure, hit, _source_hit, _looks_appstore, _is_capsule_text,
     _capsule_from_nodes, _capsule_pending, _has_countdown_capsule, _capsule_item, _countdown_done,
     _looks_like_player, _on_player, locate_welfare, center_state, _is_center,
+    _consult_item, _lead_btn,
     _promo_open, classify, identify,
 )
 
@@ -2465,20 +2466,28 @@ def do_consult(page):
             return handle_chat()
         log(f"  转化入口点开后判为 {k}，回到常规咨询路径")
 
-    it = hit(page["items"], CONSULT_ONLY)
+    it = _consult_item(page["items"]) or _lead_btn(page["items"])
     if it is None:
         log("  咨询入口：OCR 没找到，不盲点固定坐标")
         return False
+    spot = (it.center[0], it.center[1])
     quick.tap2(*[int(v) for v in it.center])
     time.sleep(1.2)          # H5 起稳 ≥0.5s；客服浮层还要拉接口，0.6 秒常是白屏/旧帧
     after = shot_items()
-    # 首点常只展开卡片，二次点才真跳；已经在会话里就别再点
+    # 首点常只展开卡片，二次点才真跳；已经在会话里就别再点。
+    # 二次点击只对"同一个按钮"生效：页面已经跳到表单/列表时，这一帧里含「咨询」
+    # 的往往是一句说明文字，再点一下会把刚到手的表单页点没（实测点到 unknown）。
     if not _in_chat(after):
-        btn = hit(after, CONSULT_ONLY)
-        if btn is not None:
+        btn = _consult_item(after)
+        same_btn = (btn is not None
+                    and abs(btn.center[0] - spot[0]) <= 60
+                    and abs(btn.center[1] - spot[1]) <= 60)
+        if same_btn:
             quick.tap2(*[int(v) for v in btn.center])
             time.sleep(1.2)
             after = shot_items()
+        elif btn is not None:
+            log("  咨询入口换了位置，不再补点（避免点到说明文字）")
     # 会话页判定只走 OCR：为一帧判定付 10 秒的 source 不值得，
     # 会话页顶部本来就有「你已进入服务咨询会话」这行字
     # 客服浮层要等接口回来才渲染。原来一帧不是会话就判失败，等于把「正在加载」
