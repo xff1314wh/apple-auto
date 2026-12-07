@@ -173,7 +173,11 @@ class GoodsPageTest(unittest.TestCase):
 
 
 class CenterPageTest(unittest.TestCase):
-    """任务中心：没任务必须置 no_task 让整轮收尾，而不是在这里空转。"""
+    """任务中心：没任务必须置 no_task 让整轮收尾，而不是在这里空转。
+
+    另外 locate_welfare 返回 (x, y) 坐标、hit 返回 OCR 条目，两种返回值不能混用——
+    真机上混用第一轮就 AttributeError: 'tuple' object has no attribute 'center'。
+    """
 
     def test_no_task_marks_round(self):
         import ad_flow.pages.center as center
@@ -183,6 +187,29 @@ class CenterPageTest(unittest.TestCase):
             res = center.act({"items": items, "nodes": []}, ad)
         self.assertEqual(res, "done")
         self.assertTrue(ad["no_task"])
+
+    def test_welfare_row_button_is_tapped_by_point(self):
+        import ad_flow.pages.center as center
+        ad = {}
+        taps = []
+        items = [H.Item("看广告得金币", (120, 300)), H.Item("领福利", (360, 302))]
+        with mock.patch.object(center.actions, "tap",
+                               lambda x, y: taps.append((x, y)) or True), \
+                mock.patch.object(center.time, "sleep", lambda *a: None):
+            res = center.act({"items": items, "nodes": []}, ad)
+        self.assertEqual(res, "advanced")
+        self.assertEqual(taps, [(360, 302)])
+
+    def test_pick_word_taps_item_center(self):
+        import ad_flow.pages.center as center
+        ad = {}
+        taps = []
+        with mock.patch.object(center.actions, "tap",
+                               lambda x, y: taps.append((x, y)) or True), \
+                mock.patch.object(center.time, "sleep", lambda *a: None):
+            res = center.act({"items": [H.Item("立即领取", (355, 610))], "nodes": []}, ad)
+        self.assertEqual(res, "advanced")
+        self.assertEqual(taps, [(355, 610)])
 
 
 class PlayerPageTest(unittest.TestCase):
@@ -206,6 +233,13 @@ class PlayerPageTest(unittest.TestCase):
         self.assertEqual(res, "next")
         self.assertEqual(ad["left"], 1, "读不到秒数按 1 秒处理，不用旧值硬判")
         self.assertTrue(ad["left_dirty"], "没读到就保持待重读，别把脏标记清掉")
+
+    def test_coin_amount_is_not_seconds(self):
+        """「已成功领取260金币」里的 260 是金币数，当秒数会白等 4 分钟。"""
+        import ad_flow.pages.player as player
+        self.assertIsNone(player._seconds([H.Item("已成功领取260金币×", (115, 79))]))
+        self.assertEqual(player._seconds([H.Item("21s后可领取260金币×", (109, 79))]), 21)
+        self.assertEqual(player._seconds([H.Item("12秒后可领取福利", (110, 80))]), 12)
 
 
 class RecoverSignatureTest(unittest.TestCase):
@@ -256,6 +290,10 @@ class MainEntryTest(unittest.TestCase):
 
     def test_budget_means_timeout(self):
         self.assertEqual(self._run("budget"), "timeout")
+
+    def test_offline_means_stop(self):
+        """WDA / 设备掉线不能当超时重拉——重拉只会再撞一次。"""
+        self.assertEqual(self._run("offline"), "offline")
 
     def test_finished_means_done(self):
         self.assertEqual(self._run("finished", ok=True), "done")

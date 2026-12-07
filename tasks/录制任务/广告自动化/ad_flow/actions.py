@@ -33,12 +33,25 @@ def target():
 
 
 def bundle():
-    """当前前台 bundleId（不校验，切回流程要用）。"""
-    try:
-        return quick.active_bundle() or ""
-    except Exception as exc:                     # WDA 抖一下就返回空，交给上层重试
-        log.log("读前台 bundle 失败：%s" % exc, page="guard", act="bundle", tag="WARN")
-        return ""
+    """当前前台 bundleId（不校验，切回流程要用）。
+
+    读不到不是"App 切后台"：WDA 掉线、设备拔线、session 失效都会返回空。
+    先重建一次 session 再读，还读不到就返回空串，让 guard 明确报掉线。
+    """
+    for attempt in (0, 1):
+        try:
+            bid = quick.active_bundle() or ""
+        except Exception as exc:                 # WDA 抖一下就返回空，交给上层重试
+            log.log("读前台 bundle 失败：%s" % exc, page="guard", act="bundle", tag="WARN")
+            bid = ""
+        if bid:
+            return bid
+        if attempt == 0:
+            try:
+                quick.ensure_session()
+            except Exception:
+                pass
+    return ""
 
 
 def activate(bundle_id):
@@ -59,9 +72,17 @@ def guard(force=False):
     if not force and now - _cache[0] < _TTL:
         return _cache[1]
 
-    ok = bundle() == want
+    cur = bundle()
+    if not cur:
+        log.log("取不到前台 App：WDA / 设备掉线，本次动作作废",
+                page="guard", act="bundle", tag="ERR")
+        _cache[0] = time.time()
+        _cache[1] = False
+        return False
+
+    ok = cur == want
     if not ok:
-        log.log("前台不是目标 App，切回 %s" % want, page="guard", act="bundle", tag="WARN")
+        log.log("前台是 %s，不是 %s，切回" % (cur, want), page="guard", act="bundle", tag="WARN")
         for i in range(2):
             activate(want)
             time.sleep(0.6)

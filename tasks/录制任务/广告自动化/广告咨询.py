@@ -27,7 +27,8 @@ for _p in (os.path.join(ROOT, "core"), HERE):
 
 import quick                        # noqa: E402
 import ocr as ocr_mod               # noqa: E402
-from ad_flow import actions, engine, log, recover   # noqa: E402
+from ad_flow import actions, collect, coords, engine, log, recover   # noqa: E402
+from ad_page import _is_center      # noqa: E402
 
 # ============ 可调配置 ============
 DEFAULT_ROUNDS = 10          # 0 = 一直跑到 Ctrl+C
@@ -125,7 +126,32 @@ def prepare():
     quick.ensure_session()              # App 被杀后旧会话失效，必须重建
     time.sleep(0.3)
     actions.set_target(TASK_BUNDLE)
-    if recover.recover("center", bundle=TASK_BUNDLE):
+
+    # recover 只会往后退，进不去任务中心。入口是两个：
+    #   「我」页的「做任务兑好礼」，或发现页左上角的红包悬浮球。
+    # 每轮：先看是不是已经在中心；不在就点入口；三次都不行才认命继续跑。
+    for i in range(1, 4):
+        frame = collect.frame(need_nodes=True, target_bundle=TASK_BUNDLE)
+        if _is_center(frame["items"], frame["nodes"]):
+            log.log("已在任务中心", page="main", act="prepare", tag="OK")
+            return True
+
+        entry = next((it for it in frame["items"]
+                      if ("做任务" in (it.text or "") or "兑好礼" in (it.text or ""))
+                      and len((it.text or "").strip()) <= 10), None)
+        if entry is not None:
+            log.log("第 %d 次进任务中心：点「%s」%s"
+                    % (i, (entry.text or "")[:10], entry.center),
+                    page="main", act="prepare")
+            actions.tap(*entry.center)
+        else:
+            pos = coords.get("center_red_ball")
+            log.log("第 %d 次进任务中心：点红包球 %s" % (i, pos), page="main", act="prepare")
+            actions.tap(*pos)
+        time.sleep(2.4)                    # H5 活动页加载
+
+    frame = collect.frame(need_nodes=True, target_bundle=TASK_BUNDLE)
+    if _is_center(frame["items"], frame["nodes"]):
         log.log("已在任务中心", page="main", act="prepare", tag="OK")
         return True
     log.log("归位未确认，按当前页面继续", page="main", act="prepare", tag="WARN")
@@ -163,6 +189,9 @@ def run_ad(round_no):
     ensure_unlocked()
     actions.set_target(TASK_BUNDLE)
     if not actions.guard(force=True):
+        if not actions.bundle():
+            log.log("取不到前台 App：WDA / 设备掉线，本轮中止", page="main", act="round", tag="ERR")
+            return "offline"
         log.log("目标 App 切不回来，本轮跳过", page="main", act="round", tag="ERR")
         return "timeout"
 
@@ -174,6 +203,8 @@ def run_ad(round_no):
             page="main", act="round", tag="OK" if r.get("ok") else "WARN")
     for e in (ad.get("errors") or [])[:5]:
         log.log("  ! %s" % e, page="main", act="round", tag="ERR")
+    if r.get("reason") == "offline":
+        return "offline"
     if r.get("reason") in ("budget", "steps", "no_player", "background"):
         return "timeout"
     return "done"
@@ -272,6 +303,9 @@ def main():
                     break
                 status = "done"
 
+            if status == "offline":
+                print("WDA / 设备掉线，整场结束（重新插线后再跑）", flush=True)
+                break
             if status == "timeout":
                 print("第 %d 轮超时，清后台重拉后继续" % rounds, flush=True)
                 if not hard_recover("单条广告跑满预算"):

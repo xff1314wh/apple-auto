@@ -18,11 +18,21 @@ def match(frame, ad):
 
 
 def act(frame, ad):
-    btn = locate_welfare(frame["items"]) or hit(frame["items"], _PICK)
+    # locate_welfare 返回的是 (x, y) 坐标，hit 返回的是 OCR 条目，两者不能当一个用
+    point = locate_welfare(frame["items"])
+    if point is not None:
+        actions.tap(*point)
+        ad["entered"] = True
+        log.log("领任务：点任务行按钮 %s" % (point,), page=PAGE, act="pick")
+        time.sleep(0.9)
+        return "advanced"
+
+    btn = hit(frame["items"], _PICK)
     if btn is not None:
         actions.tap(*btn.center)
         ad["entered"] = True
-        log.log("领任务：点「%s」" % (btn.text or "")[:10], page=PAGE, act="pick")
+        log.log("领任务：点「%s」%s" % ((btn.text or "")[:10], btn.center),
+                page=PAGE, act="pick")
         time.sleep(0.9)
         return "advanced"
 

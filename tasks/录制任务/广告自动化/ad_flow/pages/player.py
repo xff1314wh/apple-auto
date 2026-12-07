@@ -17,11 +17,15 @@ WAIT = 1.0           # 每圈等多久再看一眼；太小浪费帧，太大拖
 
 
 def _seconds(items):
-    """从顶部胶囊读剩余秒数；读不到返回 None。"""
+    """从顶部胶囊读剩余秒数；读不到返回 None。
+
+    数字后面必须跟 s/秒：「已成功领取260金币」里的 260 是金币数，取它会得到
+    剩 260 秒，引擎就会干等四分钟（真机实测踩过）。
+    """
     cap = _capsule_item(items)
     if cap is None:
         return None
-    m = re.search(r"(\d{1,3})", cap.text or "")
+    m = re.search(r"(\d{1,3})\s*(?:s|秒)", cap.text or "")
     return int(m.group(1)) if m else None
 
 

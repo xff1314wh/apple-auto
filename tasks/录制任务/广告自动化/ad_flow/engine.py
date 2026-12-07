@@ -62,7 +62,7 @@ def _cycle(ad):
 def run_ad(bundle, round_no=1, budget=AD_BUDGET):
     """跑一条广告。返回 {"ok", "reason", "ad"}。
 
-    reason 取值：finished / budget / steps / background / bad_return /
+    reason 取值：finished / budget / steps / background / offline / bad_return /
                  no_center / no_player / unknown_stuck
     """
     ad = new_ad(round_no)
@@ -82,6 +82,13 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
 
         # ① 前台必须是目标 App：不是就切回，绝不隔 App 操作
         if not actions.guard(force=True):
+            if not actions.bundle():
+                # 取不到前台 = WDA 掉线 / 设备拔线；这不是"切后台"，重试没有意义，
+                # 直接交给 main 去自愈，不要拿预算在这里空转
+                ad["errors"].append("offline")
+                log.log("WDA / 设备掉线，本条广告中止（前台都读不到，做什么都无意义）",
+                        page="engine", act="foreground", tag="ERR")
+                return {"ok": False, "reason": "offline", "ad": ad}
             ad["background"] += 1
             log.log("第 %d 次发现前台不是目标 App，已尝试切回" % ad["background"],
                     page="engine", act="foreground", tag="WARN")
