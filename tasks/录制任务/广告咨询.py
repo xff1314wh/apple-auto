@@ -6,10 +6,13 @@
   → 做转化（留资表单 / 在线咨询，各限一次，两个都做）→ 退回播放页
   → 等倒计时到「已成功领取」→ 胶囊 × → 领取奖励 → 下一条。
 
-结构分四层（见 run_ad 上方说明）：
-  observe() 抓一帧 + source + 前台归属 → identify() 返回能力集（可多标签共存）
-  → do_*() 做一件事 → run_ad() 按「转化 → 等时长 → 领取」排顺序。
-  classify() 保留给点开后的二次判定用；run_once 是入口，旧实现留在 _run_once_legacy。
+本文件是编排层，页面判定与词表已经拆成独立模块（依赖方向单向，不回头 import）：
+  ad_vocab.py   页面判定词表，纯数据，零依赖
+  ad_page.py    页面判定 classify() / identify()，不碰 WDA；数据源在文件末尾由
+                configure() 注入 —— source 节点、顶部胶囊条 OCR 两路
+  ad_lead.py    留资表单填写，依赖由本文件 bind() 注入
+  本文件        observe() 抓帧取 source → identify() 拿能力集 → do_*() 做一件事
+                → run_ad() 按「转化 → 等时长 → 领取」排顺序；run_once 是一轮入口
 
 坐标均按 iPhone 11 逻辑分辨率 414×896 标定；换机型需重新标定。
 分支判定靠 OCR 关键词；不可由 WDA source 定位的 WebView 悬浮按钮用 OCR 中心兜底坐标。
