@@ -351,6 +351,18 @@ class RunAdStatusTest(unittest.TestCase):
         ad.AD_BUDGET = 0.0
         self.assertEqual(ad.run_ad(1), "timeout")
 
+    def test_player_does_not_tap_ad_card_consult(self):
+        """播放页上广告卡片的「咨询」不许点：点了会把同一条广告详情再拉一遍。"""
+        ad = self._ad()
+        ad.identify = lambda page: {"center": 0, "video": 1, "consult": 1, "form": 0,
+                                    "list": 0, "promo": 0, "blocked": None}
+        ad.do_consult = lambda p: (_ for _ in ()).throw(AssertionError("播放页不该点咨询"))
+        ad.wait_countdown = lambda: True
+        ad.claim_extra_coin = lambda items: None
+        ad.do_claim = lambda page: True
+        # 关键只在于 do_consult 没被调用；页面不变会触发"连续 3 次没变化"收工，属正常
+        self.assertIn(ad.run_ad(1), ("done", "advanced"))
+
     def test_no_action_ends_with_done(self):
         """认不出的页连续两次 → 返回 done，把换条留给 exit_round。"""
         ad = self._ad()

@@ -2823,7 +2823,9 @@ def run_ad(round_no):
         # 而表单只是同一页里的手机号框；先填表会把咨询入口一起带走（页面跳走后
         # 回来已是别的页），咨询这一步就永远做不成。
         # 预算不够就整条跳过，不做半截；剩下的时间留给等倒计时和领取，保证链不断
-        if caps["consult"] and ad["consult"] < MAX_CONSULT:
+        # 播放页（有倒计时胶囊）上的「咨询」是广告卡片的转化入口，不是落地页入口：
+        # 点下去又把同一条广告的详情页拉起来，白跑一趟（实测第3步就是这么二次进详情的）
+        if caps["consult"] and ad["consult"] < MAX_CONSULT and not caps["video"]:
             if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
                 if do_consult(page):
                     ad["consult"] += 1   # 真进会话/发过话术才算做过
