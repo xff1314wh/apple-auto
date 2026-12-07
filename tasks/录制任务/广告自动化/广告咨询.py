@@ -2788,7 +2788,7 @@ def run_ad(round_no):
             do_promo(now)
             # 接的是新一条广告：本条的等待 / 领取进度作废，预算重新计时
             ad = {"round": round_no, "consult": 0, "form": 0,
-                  "waited": False, "claimed": False}
+                  "waited": False, "claimed": False, "entered": False}
             t0 = time.time()
             last_key, repeat = None, 0
             src_fill = 0
@@ -2823,9 +2823,12 @@ def run_ad(round_no):
         # 而表单只是同一页里的手机号框；先填表会把咨询入口一起带走（页面跳走后
         # 回来已是别的页），咨询这一步就永远做不成。
         # 预算不够就整条跳过，不做半截；剩下的时间留给等倒计时和领取，保证链不断
-        # 播放页（有倒计时胶囊）上的「咨询」是广告卡片的转化入口，不是落地页入口：
-        # 点下去又把同一条广告的详情页拉起来，白跑一趟（实测第3步就是这么二次进详情的）
-        if caps["consult"] and ad["consult"] < MAX_CONSULT and not caps["video"]:
+        # 播放页上那颗「查看详情 / 咨询」是进落地页的门，要点；但一条广告只点开一次：
+        # 填完表退回播放页后再点，就是把同一条广告的详情页又拉一遍（实测第3步）。
+        if caps["consult"] and ad["consult"] < MAX_CONSULT \
+                and not (caps["video"] and ad.get("entered")):
+            if caps["video"]:
+                ad["entered"] = True
             if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
                 if do_consult(page):
                     ad["consult"] += 1   # 真进会话/发过话术才算做过

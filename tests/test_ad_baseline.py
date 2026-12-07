@@ -351,17 +351,22 @@ class RunAdStatusTest(unittest.TestCase):
         ad.AD_BUDGET = 0.0
         self.assertEqual(ad.run_ad(1), "timeout")
 
-    def test_player_does_not_tap_ad_card_consult(self):
-        """播放页上广告卡片的「咨询」不许点：点了会把同一条广告详情再拉一遍。"""
+    def test_player_card_cta_enters_landing_once(self):
+        """播放页卡片的「查看详情」要点开一次；已经进过就不再点。"""
         ad = self._ad()
+        ad.observe = lambda **k: {"items": [H.Item("12s后可领取1666金币", (186, 78))],
+                                  "nodes": [], "ocr": "", "src": "",
+                                  "platform": "ks", "bundle": "nebula"}
         ad.identify = lambda page: {"center": 0, "video": 1, "consult": 1, "form": 0,
                                     "list": 0, "promo": 0, "blocked": None}
-        ad.do_consult = lambda p: (_ for _ in ()).throw(AssertionError("播放页不该点咨询"))
+        hits = []
+        ad.do_consult = lambda p: hits.append(1) or False
         ad.wait_countdown = lambda: True
         ad.claim_extra_coin = lambda items: None
         ad.do_claim = lambda page: True
-        # 关键只在于 do_consult 没被调用；页面不变会触发"连续 3 次没变化"收工，属正常
+        # 页面不变会触发"连续 3 次没变化"收工，属正常
         self.assertIn(ad.run_ad(1), ("done", "advanced"))
+        self.assertEqual(len(hits), 1, "同一条广告只能点开一次卡片入口")
 
     def test_no_action_ends_with_done(self):
         """认不出的页连续两次 → 返回 done，把换条留给 exit_round。"""
