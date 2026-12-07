@@ -1495,15 +1495,24 @@ def handle_lead():
 
 
 
-def browse_in_place(swipes=None, quiet=False):
-    """无咨询入口的兜底拟人：上滑一下、下滑回一点，不拨号 / 不留资 / 不互动。
+def browse_in_place(swipes=None, quiet=False, pause=0.0):
+    """兜底拟人：上滑一下、下滑回一点，不拨号 / 不留资 / 不点任何按钮。
+
+    先上滑再下滑是为了避开 H5 的下拉刷新：页顶再往下拉会整页 reload，
+    上滑一次之后页面已离开顶部，回滑就只是往回滚。
 
     :param swipes: 滑几轮（一轮=上滑+下滑），默认 BROWSE_SWIPES
-    :param quiet: 不打印「无咨询入口」那句（聚合页自己有说法）
+    :param quiet: 不打印「无咨询入口」那句（聚合页 / 商品页自己有说法）
+    :param pause: 每个动作之间的停顿秒数，0 表示不额外等（拟人节奏用）
     """
-    for _ in range(swipes if swipes is not None else BROWSE_SWIPES):
+    n = swipes if swipes is not None else BROWSE_SWIPES
+    for i in range(n):
         quick.swipe2(207, 640, 207, 300, 280)
+        if pause:
+            time.sleep(pause)
         quick.swipe2(207, 300, 207, 560, 240)
+        if pause and i < n - 1:
+            time.sleep(pause)
     if not quiet:
         log("  无咨询入口：已滑动浏览，准备返回")
 
@@ -2687,7 +2696,13 @@ def run_ad(round_no):
 
         if caps["blocked"]:
             if caps["blocked"] in ("pay", "goods"):
-                log(f"  {caps['blocked']} 页：不点任何内容，先退回播放页再等倒计时")
+                if caps["blocked"] == "goods":
+                    # 商品 / 团购页也当"看一眼"：上下滑两轮，节奏放慢，只滑不点。
+                    # 页面上全是「立即抢购」「加入购物车」，任何点击都可能是下单。
+                    browse_in_place(swipes=2, quiet=True, pause=0.35)
+                    log("  goods 页：只滑动浏览，不点任何按钮，随后退回播放页")
+                else:
+                    log("  pay 页：不点任何内容，先退回播放页再等倒计时")
                 # 团购/收银台是 H5 里的一层：不先退出去，倒计时胶囊永远读不到，
                 # 等满超时再 next_ad 也是空转，下一轮还是同一条广告（看着就是死循环）。
                 if not close_ad():

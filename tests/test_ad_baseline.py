@@ -152,5 +152,39 @@ class ConversionPriorityTest(unittest.TestCase):
         self.assertLess(line["do_consult"], line["do_form"],
                         "同一页两者都成立时，咨询必须先于留资")
 
+
+class BrowseInPlaceTest(unittest.TestCase):
+    """goods 页拟人浏览：只滑不点，先上滑再回滑（避开 H5 下拉刷新）。"""
+
+    def test_swipes_alternate_without_taps(self):
+        ad = H.load_main()
+        calls = []
+
+        class FakeQuick:
+            @staticmethod
+            def swipe2(x1, y1, x2, y2, dur):
+                calls.append((x1, y1, x2, y2, dur))
+
+            @staticmethod
+            def tap2(*a, **k):
+                raise AssertionError("拟人浏览不许点击")
+
+        ad.quick = FakeQuick
+        ad.browse_in_place(swipes=2, quiet=True, pause=0)
+
+        self.assertEqual(len(calls), 4, "2 轮 = 上滑 + 回滑各 2 次")
+        self.assertGreater(calls[0][1], calls[0][3], "第一下必须是上滑")
+        self.assertLess(calls[1][1], calls[1][3], "第二下要回滑一点")
+        for c in calls:
+            self.assertEqual(c[0], c[2], "只在竖直方向滑，不横划")
+
+    def test_pause_param_exists(self):
+        import inspect
+        ad = H.load_main()
+        sig = inspect.signature(ad.browse_in_place)
+        self.assertIn("pause", sig.parameters)
+        self.assertEqual(sig.parameters["pause"].default, 0.0,
+                         "默认不等待，别拖慢填表路径")
+
 if __name__ == "__main__":
     unittest.main()
