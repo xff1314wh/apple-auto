@@ -3505,7 +3505,7 @@ def do_consult(page):
         k = classify(after, [])
         if k == "lead":
             return do_form(None)
-        if k == "chat" or hit(after, _CHAT_WORDS) is not None:
+        if k == "chat" or _in_chat(after):
             return handle_chat()
         log(f"  转化入口点开后判为 {k}，回到常规咨询路径")
 
@@ -3514,23 +3514,31 @@ def do_consult(page):
         log("  咨询入口：OCR 没找到，不盲点固定坐标")
         return False
     quick.tap2(*[int(v) for v in it.center])
-    time.sleep(0.6)          # H5 落地页起稳要 0.5 秒以上，0.15 秒判出来就是 unknown
+    time.sleep(1.2)          # H5 起稳 ≥0.5s；客服浮层还要拉接口，0.6 秒常是白屏/旧帧
     after = shot_items()
     # 首点常只展开卡片，二次点才真跳；已经在会话里就别再点
     if not _in_chat(after):
         btn = hit(after, CONSULT_ONLY)
         if btn is not None:
             quick.tap2(*[int(v) for v in btn.center])
-            time.sleep(0.6)
+            time.sleep(1.2)
             after = shot_items()
     # 会话页判定只走 OCR：为一帧判定付 10 秒的 source 不值得，
     # 会话页顶部本来就有「你已进入服务咨询会话」这行字
+    # 客服浮层要等接口回来才渲染。原来一帧不是会话就判失败，等于把「正在加载」
+    # 的咨询入口直接扔掉（日志「点开后判为 consult」连出现两次就是这么来的）。
+    for i in range(2):
+        if _in_chat(after):
+            break
+        time.sleep(1.5)
+        after = shot_items()
+        log(f"  会话等待 {i + 1}/2：{'已进会话' if _in_chat(after) else '还不是'}")
     if _in_chat(after):
         return handle_chat()
     k = classify(after, [])
     if k == "unknown":
         # 页面还在加载 / 刚换页那一帧常是白屏，再抓一次，别急着判失败退回去
-        time.sleep(0.6)
+        time.sleep(1.5)
         after = shot_items()
         k = classify(after, [])
     log(f"  点开后判为 {k}")
