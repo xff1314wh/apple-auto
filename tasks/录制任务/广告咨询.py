@@ -841,7 +841,9 @@ _LEAD_WORDS = ["立即免费领取", "预约好礼", "请填写联系方式", "�
 _CHAT_WORDS = ["你已进入服务咨询会话", "可详细描述您的问题", "在线中", "输入消息",
                "请输入消息", "请输入您想咨询", "请输入您的问题", "咨询客服", "在线客服",
                # 百度系 / 医美系会话页常写「在线老师」+「请您输入」+「发送」
-               "在线老师", "请您输入", "在线咨询会话"]
+               "在线老师", "请您输入", "在线咨询会话",
+               # 百度爱采购 / 本地生活商家页的客服浮层：只有这几句，没有「在线客服」字样
+               "客服在线为您服务", "在线为您服务", "有什么可以帮您解答"]
 _PHONE_WORDS = ["打电话", "拨打电话", "电话咨询"]
 _EMPTY_WORDS = ["未能匹配", "没有找到", "暂无匹配", "暂无结果", "无匹配结果"]
 
@@ -1302,6 +1304,19 @@ def open_consult():
         # 展开后按钮位置会变，用新帧坐标，不写死
         quick.tap2(*btn.center)
         time.sleep(POST_OPEN)
+
+
+def _in_chat(items):
+    """是不是已经在咨询会话里。
+
+    词表优先；百度系客服浮层只有「客服在线为您服务 / 请您输入 / 发送」三件套，
+    OCR 常读不全，所以再用「有发送键 + 有输入或欢迎语」兜一层。
+    裸「发送」不进 _CHAT_WORDS（播放页评论区也有），只在这里组合判定。
+    """
+    if hit(items, _CHAT_WORDS) is not None:
+        return True
+    txt = " ".join((i.text or "") for i in items)
+    return "发送" in txt and ("输入" in txt or "解答" in txt)
 
 
 def handle_chat():
@@ -3477,7 +3492,7 @@ def do_consult(page):
     只认 CONSULT_ONLY 窄表，不碰购买 / 浏览类按钮：旧 open_consult 用宽表
     （含「立即购买 / 去购买 / 立即抢购」）还带固定坐标兜底，落在商品页就是下单风险。
     """
-    if hit(page["items"], _CHAT_WORDS) is not None or _source_hit(page["nodes"], _CHAT_WORDS):
+    if _in_chat(page["items"]) or _source_hit(page["nodes"], _CHAT_WORDS):
         log("  已在咨询会话页，直接发话术")
         return handle_chat()
     # 落地页上的转化 CTA 才是进留资表单的门，优先走它；点错了会落到咨询预约列表 / 空页。
@@ -3502,7 +3517,7 @@ def do_consult(page):
     time.sleep(0.6)          # H5 落地页起稳要 0.5 秒以上，0.15 秒判出来就是 unknown
     after = shot_items()
     # 首点常只展开卡片，二次点才真跳；已经在会话里就别再点
-    if hit(after, _CHAT_WORDS) is None:
+    if not _in_chat(after):
         btn = hit(after, CONSULT_ONLY)
         if btn is not None:
             quick.tap2(*[int(v) for v in btn.center])
@@ -3510,7 +3525,7 @@ def do_consult(page):
             after = shot_items()
     # 会话页判定只走 OCR：为一帧判定付 10 秒的 source 不值得，
     # 会话页顶部本来就有「你已进入服务咨询会话」这行字
-    if hit(after, _CHAT_WORDS) is not None:
+    if _in_chat(after):
         return handle_chat()
     k = classify(after, [])
     if k == "unknown":
@@ -3758,12 +3773,17 @@ def run_ad(round_no):
 
         if caps["consult"] and ad["consult"] < MAX_CONSULT:
             if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
-                ad["consult"] += 1
                 if do_consult(page):
+                    ad["consult"] += 1   # 真进会话/发过话术才算做过
                     return_to_chain(ad)
                 # 咨询没做成：点「在线咨询」常落到商户聚合列表页 / 空页。
                 # 以前无条件退回，等于把这条广告白扔；留在页上重判，
                 # 列表页会走 tap_in_aggregate 进商户详情，那儿才是留资表单的门。
+                # 失败不扣配额（否则第 2 步就被判「转化已做过」直接扔回链）；连错两次才放过
+                ad["consult_try"] = ad.get("consult_try", 0) + 1
+                if ad["consult_try"] >= 2:
+                    ad["consult"] = MAX_CONSULT
+                    log("  咨询入口连点两次没进会话，本条放弃咨询")
                 continue
             else:
                 log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
