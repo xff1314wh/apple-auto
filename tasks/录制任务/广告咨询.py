@@ -919,7 +919,10 @@ def classify(items, nodes=None):
     # 之前卡在 >=2 上，这类页面全落 unknown 被空滑当死页处理。
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1:
         return "aggregate"
-    if hit(items, CONSULT_ONLY, skip_titles=True) or _source_hit(nodes, CONSULT_ONLY, skip_titles=True):
+    elif hit(items, CONSULT_ONLY, skip_titles=True):
+        # 只认 OCR 看得见的文字：H5 的 DOM 里常留着一堆隐藏的「咨询」节点，
+        # _source_hit 照样匹配得到，于是团购列表页也被判成咨询入口，
+        # do_consult 再去点却 OCR 找不到按钮，白等两轮。真按钮一定看得见。
         return "consult"
     # 只认结构（多条评价 / 多个评分）；「商户」「倾情推荐」「立即领取」这类文案
     # 在单张卡片的详情页里也有，按词表判会把详情页当成列表页去乱点。
@@ -3200,7 +3203,7 @@ def identify(page):
     if hit(items, _CHAT_WORDS) or _source_hit(nodes, _CHAT_WORDS):
         caps["consult"] = True        # 已经在会话里，按咨询处置
         caps["video"] = False         # 会话页没有倒计时，别在这儿等
-    elif hit(items, CONSULT_ONLY, skip_titles=True) or _source_hit(nodes, CONSULT_ONLY, skip_titles=True):
+    elif hit(items, CONSULT_ONLY, skip_titles=True):
         caps["consult"] = True
     # 与 classify 的 aggregate 判定保持一致（>=1）：只有一张卡片的详情入口也是列表页，
     # 卡在 >=2 会把「点咨询后进的商户列表页」判成无动作，直接白退，
