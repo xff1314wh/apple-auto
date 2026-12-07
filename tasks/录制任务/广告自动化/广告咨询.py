@@ -2508,6 +2508,7 @@ def _goto_center(tries=2):
 # 时间预算：每个动作开始前先看剩余预算，不够就不开始。宁可少做一个转化，
 # 绝不做半截（半填的表单比没填更糟：可能提交空表 / 卡在键盘态）。
 AD_BUDGET = 240.0        # 单条广告总预算（秒）：4 分钟
+MAX_TIMEOUT_RECOVER = 5  # 连续几条跑满预算才认设备有问题（0 = 永不退出）
 CONSULT_BUDGET = 30.0    # 咨询动作预算：点开 + 发话术 + 退
 FORM_BUDGET = 70.0       # 留资表单预算（字段多，给足）
 RESERVE_BUDGET = 30.0    # 留给「等倒计时 + 领取」的保底，任何转化都不能吃掉
@@ -3030,6 +3031,29 @@ def _apply_cli():
         ocr_mod.set_device(a.ocr_device)
 
 
+def hard_recover(reason=""):
+    """终极大兜底：清后台把 App 重新拉起并归位任务中心。
+
+    单条广告跑满 AD_BUDGET 不再结束整场，清一次后台让页面状态、卡死的
+    WebView、黑掉的 cap 全部重置，然后接着做下一条。
+    这里强制走 CLEAN_START=True 的 prepare()，不受 --clean-start off 影响。
+
+    :return: True 已重拉（不管有没有确认到任务中心，都继续跑）；False 重拉抛错。
+    """
+    global CLEAN_START
+    log(f"  ！！兜底恢复（{reason or '未知'}）：清后台重拉 {TASK_BUNDLE}")
+    saved = CLEAN_START
+    CLEAN_START = True
+    try:
+        prepare()
+        return True
+    except Exception as e:
+        log(f"  重拉失败：{type(e).__name__}: {str(e)[:70]}")
+        return False
+    finally:
+        CLEAN_START = saved
+
+
 def main():
     global TASK_BUNDLE
     _apply_cli()
@@ -3074,6 +3098,7 @@ def main():
         deadline = time.time() + MINUTES * 60
         print(f"按时间跑 {MINUTES:g} 分钟，到点跑完当前一轮退出", flush=True)
 
+    timeouts = 0
     try:
         while True:
             if deadline and time.time() >= deadline:
@@ -3089,8 +3114,17 @@ def main():
                 log(f"第 {rounds} 轮异常：{type(e).__name__}: {str(e)[:90]}")
                 status = "done"
             if status == "timeout":
-                print(f"第 {rounds} 轮超时（{AD_BUDGET:.0f}s），收尾退出", flush=True)
-                break
+                print(f"第 {rounds} 轮超时（{AD_BUDGET:.0f}s），清后台重拉后继续", flush=True)
+                if not hard_recover("单条广告跑满预算"):
+                    print("重拉失败，收尾退出", flush=True)
+                    break
+                timeouts += 1
+                if timeouts >= MAX_TIMEOUT_RECOVER:
+                    print(f"连续 {timeouts} 条广告都跑满预算，设备或网络可能有问题，收尾退出", flush=True)
+                    break
+                time.sleep(ROUND_GAP)
+                continue
+            timeouts = 0                     # 这轮正常出结果，超时计数清零
             if status != "advanced" and not exit_round():
                 print(f"第 {rounds} 轮找不到换条出口，收尾退出", flush=True)
                 break

@@ -223,3 +223,32 @@ class SettleFrameTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HardRecoverTest(unittest.TestCase):
+    """超时终极大兜底：必须清后台重拉，且跑完还原 CLEAN_START。"""
+
+    def test_forces_clean_start_and_restores(self):
+        ad = H.load_main()
+        ad.log = lambda *a, **k: None
+        ad.CLEAN_START = False
+        seen = {}
+
+        def fake_prepare():
+            seen["clean"] = ad.CLEAN_START
+            return True
+
+        ad.prepare = fake_prepare
+        self.assertTrue(ad.hard_recover("单条广告跑满预算"))
+        self.assertTrue(seen["clean"], "--clean-start off 也必须清后台")
+        self.assertFalse(ad.CLEAN_START, "恢复后要还原调用方设置")
+
+    def test_returns_false_when_launch_raises(self):
+        ad = H.load_main()
+        ad.log = lambda *a, **k: None
+
+        def boom():
+            raise RuntimeError("wda down")
+
+        ad.prepare = boom
+        self.assertFalse(ad.hard_recover("test"))
