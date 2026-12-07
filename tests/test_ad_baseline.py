@@ -27,6 +27,12 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(self.ad.identify({"items": p["items"], "nodes": []}),
                          p["expect_caps"], "%s: identify 能力集变了" % name)
 
+    def test_main_reexports_ad_page_functions(self):
+        """主流程的 classify/identify 必须是判定层同一个函数对象（接线没接歪）。"""
+        import ad_page
+        self.assertIs(self.ad.classify, ad_page.classify)
+        self.assertIs(self.ad.identify, ad_page.identify)
+
     def test_groupon_is_goods(self):
         self._check("groupon")
 
@@ -45,7 +51,9 @@ class PureFuncTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.ad = H.load_main()
+        import ad_page
+        cls.ad = ad_page
+        cls.ad.configure(nodes_fn=None, zone_fn=None)
 
     def test_capsule_pending(self):
         self.assertTrue(self.ad._capsule_pending("20s后可领取765金币"))

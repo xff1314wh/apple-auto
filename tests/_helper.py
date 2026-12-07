@@ -50,10 +50,15 @@ def load_pages():
 
 
 def load_main():
-    """加载主模块，并把两处设备 I/O 替换成确定值。"""
+    """加载主模块，并把两处设备 I/O 替换成确定值。
+
+    configure 是在模块导入时用真实函数绑定的，所以这里必须重新注入一次，
+    否则测试仍会去连 WDA 读顶部条，结果随设备状态漂移。
+    """
     spec = importlib.util.spec_from_file_location("ad_main", MAIN)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod._xml_nodes = lambda *a, **k: []
     mod._capsule_zone_text = lambda *a, **k: ""
+    mod.configure(nodes_fn=mod._xml_nodes, zone_fn=mod._capsule_zone_text)
     return mod
