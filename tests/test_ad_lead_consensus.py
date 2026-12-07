@@ -82,6 +82,14 @@ class LeadVerdictTest(unittest.TestCase):
         nodes = [self._tf("手机号", (207, 400)), self._tf("姓名", (207, 500))]
         self.assertTrue(self.ad.is_lead_form([], nodes))
 
+    def test_ocr_point_box_does_not_crash(self):
+        """真机 box 是四个点 [[x,y],...]：判宽不能拿两点相减。"""
+        box = [[27.0, 745.0], [387.0, 745.0], [387.0, 775.0], [27.0, 775.0]]
+        items = [H.Item("获取1v1定制方案", (207, 760), box=box)]
+        nodes = [self._tf("手机号", (207, 500))]
+        self.assertTrue(self.ad.is_lead_form(items, nodes))
+        self.assertEqual(self.ad._box_width(box), 360.0)
+
 
 class DoFormGateTest(unittest.TestCase):
     """do_form 新帧二次复核：非表单页不进 handle_lead。"""

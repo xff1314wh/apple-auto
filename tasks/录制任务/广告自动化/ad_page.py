@@ -120,6 +120,23 @@ def _node_visible(n):
     return n.get("visible", True) is not False
 
 
+def _box_width(box):
+    """OCR 框宽度。真机 box 是四个点 [[x,y],...]，不是 [x1,y1,x2,y2]：
+
+    直接写 box[2] - box[0] 会拿两个点相减，抛 unsupported operand type(s) for -: 'list' and 'list'。
+    两种形状都兼容，取不到就返回 0。
+    """
+    try:
+        if not box:
+            return 0.0
+        a, b = box[0], box[2]
+        if isinstance(a, (list, tuple)):
+            return abs(float(b[0]) - float(a[0]))
+        return abs(float(b) - float(a))
+    except (TypeError, ValueError, IndexError, KeyError):
+        return 0.0
+
+
 def _submit_cta(items, nodes):
     """证据一：屏内可见、文案命中表单提交主按钮；排除验证码 / 返回 / 下载 / 支付 / 咨询裸入口。"""
     def bad(text):
@@ -136,8 +153,7 @@ def _submit_cta(items, nodes):
     for it in items or []:
         if not _onscreen(it.center) or bad(it.text) or not good(it.text):
             continue
-        box = getattr(it, "box", None)
-        wide = box is not None and len(box) >= 4 and (box[2] - box[0]) >= 240
+        wide = _box_width(getattr(it, "box", None)) >= 240
         if it.center[1] >= 560 or wide:
             return it
     for n in nodes or []:
