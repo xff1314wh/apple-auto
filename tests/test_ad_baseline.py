@@ -45,6 +45,11 @@ class BaselineTest(unittest.TestCase):
     def test_landing_is_lead(self):
         self._check("landing")
 
+    def test_meituan_lead_has_consult(self):
+        """表单和咨询同页时，咨询能力必须成立（否则整条广告只能填表）。"""
+        p = self.pages["meituan_lead"]
+        self.assertTrue(self.ad.identify({"items": p["items"], "nodes": []})["consult"])
+
 
 class PureFuncTest(unittest.TestCase):
     """不依赖截图的纯函数，固定几条边界。"""
@@ -127,6 +132,25 @@ class VocabSingleSourceTest(unittest.TestCase):
                      "CONSULT_ONLY", "ROW_TOL", "_CAPSULE_COUNT_RE", "_WELFARE_BTNS"):
             self.assertTrue(hasattr(self.ad, name), "主模块取不到 %s" % name)
 
+
+
+class ConversionPriorityTest(unittest.TestCase):
+    """转化分支的顺序是策略，必须被测试钉住：consult 先于 form。"""
+
+    def test_consult_branch_before_form(self):
+        import ast
+        with open(H.MAIN, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        run_ad = next(n for n in tree.body
+                      if isinstance(n, ast.FunctionDef) and n.name == "run_ad")
+        line = {}
+        for node in ast.walk(run_ad):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                line.setdefault(node.func.id, node.lineno)
+        self.assertIn("do_consult", line)
+        self.assertIn("do_form", line)
+        self.assertLess(line["do_consult"], line["do_form"],
+                        "同一页两者都成立时，咨询必须先于留资")
 
 if __name__ == "__main__":
     unittest.main()

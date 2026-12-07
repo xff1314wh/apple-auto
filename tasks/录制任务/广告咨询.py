@@ -2702,19 +2702,11 @@ def run_ad(round_no):
             handle_block(caps["blocked"], page)
             continue
 
-        # —— 转化（重点）：留资 > 咨询。两个都做，各限一次 ——
+        # —— 转化（重点）：咨询 > 留资。两个都做，各限一次 ——
+        # 同一页两者都成立时先走咨询：落地页常把「咨询」做成右浮球/底部按钮，
+        # 而表单只是同一页里的手机号框；先填表会把咨询入口一起带走（页面跳走后
+        # 回来已是别的页），咨询这一步就永远做不成。
         # 预算不够就整条跳过，不做半截；剩下的时间留给等倒计时和领取，保证链不断
-        if caps["form"] and ad["form"] < MAX_FORM:
-            if left() >= FORM_BUDGET + RESERVE_BUDGET:
-                ad["form"] += 1
-                do_form(page)
-                return_to_chain(ad)
-            else:
-                log(f"  留资页：剩余 {left():.0f}s 不够填表，跳过，保链优先")
-                if not return_to_chain(ad):
-                    return
-            continue
-
         if caps["consult"] and ad["consult"] < MAX_CONSULT:
             if left() >= CONSULT_BUDGET + RESERVE_BUDGET:
                 if do_consult(page):
@@ -2731,6 +2723,17 @@ def run_ad(round_no):
                 continue
             else:
                 log(f"  咨询页：剩余 {left():.0f}s 不够发话术，跳过，保链优先")
+                if not return_to_chain(ad):
+                    return
+            continue
+
+        if caps["form"] and ad["form"] < MAX_FORM:
+            if left() >= FORM_BUDGET + RESERVE_BUDGET:
+                ad["form"] += 1
+                do_form(page)
+                return_to_chain(ad)
+            else:
+                log(f"  留资页：剩余 {left():.0f}s 不够填表，跳过，保链优先")
                 if not return_to_chain(ad):
                     return
             continue
