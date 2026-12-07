@@ -308,7 +308,7 @@ ISSUES = [
     {"name": "定位授权弹窗", "keywords": ["想使用你当前的位置", "精确位置", "使用你的位置",
                                      "获取你的位置", "允许访问位置", "想访问你的位置"],
      "points": [{"action": "tap", "x": 274, "y": 508, "label": "允许"}],
-     "max_rounds": 2, "note": "定位授权一律点「允许」（右侧按钮，真机截图标定 274,508）；"
+     "max_rounds": 50, "note": "定位授权一律点「允许」（真机标定 274,508）；系统弹窗挡整页，不做轮次上限"
                               "主路径走 handle_popup 的 location 规则（纯 OCR 判定）"},
     {"name": "再看1个金币弹窗", "keywords": ["再看1个", "再看一个"],
      "points": [{"action": "tap", "x": 208, "y": 515, "label": "领取奖励接下一"}],
@@ -1861,6 +1861,11 @@ def close_ad(max_layers=8):
             time.sleep(0.25)
             continue
         GUARD.check_and_handle(items)
+        # GUARD 有轮次上限会放手，但系统弹窗（定位/通知）挡着时，
+        # 后面所有固定坐标点击都落空 —— 这类弹窗每次出现都点掉
+        if handle_popup(items, kinds=("location", "notify")):
+            time.sleep(0.2)
+            continue
 
         # 固定坐标手段，每种只用一次（不依赖元素树）
         acts = [("h5x", C_H5_CLOSE, "固定坐标 H5 容器 × 关闭整页"),
@@ -2903,6 +2908,8 @@ def run_ad(round_no):
             log("  连续两页都认不出，本轮收工")
             return "done"
         log("  没有可做的动作，拟人浏览后退回广告链")
+        _txt = " / ".join(i.text for i in page["items"] if (i.text or "").strip())[:90]
+        log(f"  页面文字：{_txt}")
         humanize_unknown(f"未知页 第{unknown_hits}次")
         if not return_to_chain(ad):
             return "done"
