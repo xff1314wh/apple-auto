@@ -284,9 +284,9 @@ ISSUES = [
      "max_rounds": 2, "note": "只给广告页那张挽留卡用：点继续浏览关掉"},
     {"name": "定位授权弹窗", "keywords": ["想使用你当前的位置", "精确位置", "使用你的位置",
                                      "获取你的位置", "允许访问位置", "想访问你的位置"],
-     "points": [{"action": "tap", "x": 243, "y": 517, "label": "允许"}],
-     "max_rounds": 2, "note": "定位授权一律点「允许」（右侧按钮）；按钮文案各版 iOS 不同，"
-                              "主路径走 grant_system_alert 按 source 文案匹配"},
+     "points": [{"action": "tap", "x": 274, "y": 508, "label": "允许"}],
+     "max_rounds": 2, "note": "定位授权一律点「允许」（右侧按钮，真机截图标定 274,508）；"
+                              "主路径走 handle_popup 的 location 规则（纯 OCR 判定）"},
     {"name": "再看1个金币弹窗", "keywords": ["再看1个", "再看一个"],
      "points": [{"action": "tap", "x": 208, "y": 515, "label": "领取奖励接下一"}],
      "max_rounds": 30, "note": "「再看1个·最高领3000金币」浮层的兜底处置（正常路径由 run_ad 的 promo 分支接管）；点 × 会回任务中心断链"},
@@ -676,23 +676,10 @@ def grant_system_alert(items=None):
 
     :return: True 已点掉；False 找到了但点不动；None 当前没有系统弹窗。
     """
-    if not hit(items if items is not None else shot_items(), _SYS_ALERT_KW):
-        return None
-    nodes = _xml_nodes() or []
-    alerts = [n for n in nodes if n["type"] == "XCUIElementTypeAlert"]
-    if not alerts:
-        return None
-    blob = " ".join(str(n["name"] or "") for n in alerts)
-    if not any(k in blob for k in _SYS_ALERT_KW):
-        return None
-    btn = next((n for n in nodes
-                if n["type"] == "XCUIElementTypeButton" and _is_allow(n["name"])), None)
-    if btn is None:
-        return False
-    log(f"  系统弹窗「{blob[:22]}」→ 点「{btn['name']}」")
-    quick.tap2(int(btn["center"][0]), int(btn["center"][1]))
-    time.sleep(0.9)
-    return True
+    # 系统弹窗不进 /source 元素树（WKWebView 的定位框尤其如此），旧实现靠
+    # XCUIElementTypeAlert 判定，树里找不到就 return None，于是弹窗一直挡着。
+    # 统一改走 handle_popup：纯 OCR 判定 + OCR 定位 + 固定坐标兜底。
+    return True if handle_popup(items, kinds=("location", "notify", "paste")) else None
 
 
 _POPUP_MARKS = ("被福利砸中", "被好运砸中", "试听课程机会", "恭喜您！被福利")
@@ -707,19 +694,118 @@ def open_popup_main(items=None):
 
     :return: True 点过；False 有弹窗但没有可点主按钮；None 当前没有这类弹窗。
     """
-    items = items or shot_items()
-    if not hit(items, _POPUP_MARKS):
-        return None
-    cands = [it for it in items
-             if any(k in (it.text or "") for k in _POPUP_BTNS)
-             and 380 <= it.center[1] <= 745]
-    if not cands:
+    # 统一走 handle_popup（规则表里的 welfare 分支，点主按钮进咨询，不是关掉）
+    return True if handle_popup(items, kinds=("welfare",), verify=False) else None
+
+
+# ============ 统一弹窗处理：所有弹窗一个入口 ============
+# 系统弹窗（定位 / 通知 / 粘贴）是系统层 UI，不进 /source 元素树，
+# 所以这里一律靠 OCR 文案判定、OCR 找按钮、固定坐标兜底，不依赖 source。
+# 位置类一律点「允许」：_is_allow() 已把「不允许 / 拒绝 / 暂不」排在前面排除，
+# 不会出现 "允许" in "不允许" 而点成拒绝的情况。
+C_ALLOW_LOC = (274, 508)   # 系统定位弹窗右按钮「允许」中心（414x896，真机截图标定）
+
+POPUP_RULES = (
+    # 位置授权优先级最高：它挡住整页，还会把页面误判成 goods / unknown
+    {"kind": "location", "all": ("位置",),
+     "any": ("想使用", "想访问", "获取你的位置", "获取您的位置", "允许访问位置"),
+     "act": "allow", "fallback": C_ALLOW_LOC},
+    {"kind": "notify",
+     "any": ("想给您发送通知", "想给你发送通知", "想要发送通知", "想推送通知", "发送通知"),
+     "act": "allow", "fallback": C_ALLOW_LOC},
+    {"kind": "paste", "any": ("允许粘贴", "粘贴自"), "act": "allow"},
+    {"kind": "quit", "any": ("确定退出", "退出直播", "确定要退出"),
+     "buttons": ("确定", "退出"), "act": "text"},
+    {"kind": "leave", "any": ("忍痛离开", "确定放弃", "仍然离开", "确定离开"),
+     "buttons": ("忍痛离开", "确定放弃", "仍然离开", "确定离开"), "act": "text"},
+    {"kind": "privacy", "any": ("我已阅读并同意", "阅读并同意", "同意并继续"),
+     "buttons": ("同意并继续", "同意", "我知道了"), "act": "text"},
+    {"kind": "welfare", "any": _POPUP_MARKS, "buttons": _POPUP_BTNS, "act": "main"},
+    {"kind": "coin", "any": ("瓜分金币", "开心收下", "恭喜获得", "金币已到账"),
+     "buttons": ("开心收下", "知道了", "立即领取"), "act": "text"},
+    {"kind": "rate", "any": ("给我们评分", "请为快手评分", "喜欢快手吗", "前往 App Store 评分"),
+     "buttons": ("以后再说", "暂不", "关闭"), "act": "text"},
+)
+
+_VERIFY_ONCE = set()   # 已确认「点了会消失」的弹窗类型，之后不再重复验证（省一次 3 秒 OCR）
+
+
+def _popup_text(items):
+    return " ".join((i.text or "") for i in items)
+
+
+def _popup_match(rule, items):
+    txt = _popup_text(items)
+    if rule.get("all") and not all(k in txt for k in rule["all"]):
         return False
-    btn = max(cands, key=lambda i: i.center[1])   # 主按钮在弹窗底部，取最靠下的那个
-    log(f"  营销弹窗：点「{btn.text[:10]}」{btn.center}")
-    quick.tap2(int(btn.center[0]), int(btn.center[1]))
-    time.sleep(1.5)
-    return True
+    return any(k in txt for k in rule.get("any", ()))
+
+
+def _popup_button(rule, items):
+    """按规则选按钮 → (x, y, 文案, 来源)；找不到返回 None。"""
+    act = rule["act"]
+    if act == "allow":
+        # 「允许」「使用App时允许」「允许一次」都算；「不允许」被 _is_allow 排掉。
+        # 两个按钮都在时取最靠右的（iOS 的「允许」在右）。
+        cands = [i for i in items if _is_allow(i.text)]
+        if cands:
+            it = max(cands, key=lambda i: i.center[0])
+            return int(it.center[0]), int(it.center[1]), it.text, "ocr"
+        if rule.get("fallback"):
+            return rule["fallback"][0], rule["fallback"][1], "允许", "coord"
+        return None
+    if act == "main":
+        cands = [i for i in items
+                 if any(k in (i.text or "") for k in rule["buttons"])
+                 and 380 <= i.center[1] <= 760]
+        if not cands:
+            return None
+        it = max(cands, key=lambda i: i.center[1])   # 主按钮在弹窗底部
+        return int(it.center[0]), int(it.center[1]), it.text, "ocr"
+    for kw in rule.get("buttons", ()):
+        cands = [i for i in items
+                 if kw in (i.text or "") and not any(d in (i.text or "") for d in _ALLOW_DENY)]
+        if cands:
+            it = min(cands, key=lambda i: len(i.text or ""))
+            return int(it.center[0]), int(it.center[1]), it.text, "ocr"
+    return None
+
+
+def handle_popup(items=None, kinds=None, verify=None):
+    """统一弹窗处理：认弹窗 → 选按钮 → 点 → （首次）确认消失。
+
+    :param items: 复用上层这一帧的 OCR 结果；不给就现截一帧
+    :param kinds: 只处理这些 kind（旧函数改壳时限定范围用）
+    :param verify: 是否验证消失；默认只在某类弹窗第一次出现时验证
+    :return: 处理掉的 kind 字符串；没有弹窗返回 None
+    """
+    items = items if items is not None else shot_items()
+    if not items:
+        return None
+    for rule in POPUP_RULES:
+        kind = rule["kind"]
+        if kinds and kind not in kinds:
+            continue
+        if not _popup_match(rule, items):
+            continue
+        got = _popup_button(rule, items)
+        if not got:
+            log(f"  弹窗「{kind}」认得但找不到可点按钮，跳过")
+            return None
+        x, y, label, via = got
+        log(f"  弹窗「{kind}」→ 点「{label[:8]}」({x},{y}) via={via}")
+        quick.tap2(x, y)
+        time.sleep(0.9)
+        do_verify = verify if verify is not None else (kind not in _VERIFY_ONCE)
+        if do_verify:
+            after = shot_items()
+            if not _popup_match(rule, after):
+                _VERIFY_ONCE.add(kind)
+                log(f"  弹窗「{kind}」已消失")
+            else:
+                log(f"  弹窗「{kind}」点完还在，交给上层重判")
+        return kind
+    return None
 
 
 def _is_aggregate_list(nodes=None):
@@ -1162,6 +1248,10 @@ def wait_countdown(max_wait=None):
     frames = 0
     src_probes = 0      # /source 一次 10 秒：等待期最多探两次，其余靠 OCR + 顶部条
     while time.time() < deadline:
+        # 弹窗（定位/通知/营销）会盖住胶囊，导致「两帧没胶囊 → 判不是播放页 → 切下一条」白扔广告
+        if handle_popup(items, verify=False):
+            items = shot_items()
+            continue
         if _resume_play(items):
             items = shot_items()
             continue
@@ -2924,6 +3014,8 @@ def close_popup(items=None):
     避免把任务行里的「关闭 / 取消」当成弹窗关闭键。
     """
     items = items if items is not None else shot_items()
+    if handle_popup(items, kinds=("coin",), verify=False):
+        return True
     if locate_welfare(items) is not None:
         return False
     pos = _close_by_name(_xml_nodes())
