@@ -204,7 +204,6 @@ VIDEO_WAIT_MAX = 22.0  # 播放页倒计时最长等待（业务必须看完，�
 POLL_GAP = 0.2      # 状态轮询间隔
 ROW_TOL = 60        # 任务标题与同行按钮允许的 y 坐标差（逻辑像素）
 BROWSE_SWIPES = 1   # 无咨询入口时，落地页上下滑动浏览次数
-LEAD_GAP = 0.06      # 表单内点击 / 输入后的最小间隔（秒，尽量快）
 LEAD_SCROLL_WAIT = 0.15  # 表单上滑到下一屏后的起稳等待（秒）
 # 播放页底部转化 / 咨询按钮文案变体
 CONSULT_BTNS = ["立即咨询", "在线咨询", "免费咨询", "免费预约", "立即预约", "预约咨询",
@@ -245,11 +244,9 @@ LIVE_OCR_WEAK = ["说点什么", "在线观众", "进入直播间"]
 
 # ============ 标定坐标（414×896） ============
 # L0 任务中心
-C_WELFARE = (362, 483)          # 「看广告得金币」行 · 领福利（新版任务中心实测）
 C_POPUP_CLOSE = (371, 187)      # 运营弹窗右上角 ×（新版任务中心实测，非顶部栏图标位）
 C_RED_BALL = (47, 160)          # 发现页左上红包悬浮球 → 任务中心（H5，实测约 4 秒加载）
 # L1 播放页咨询按钮（收起态 / 展开态）
-C_CONSULT_FOLDED = (207, 732)
 C_CONSULT_OPEN = (207, 834)
 # H5 顶部三按钮（source 实测中心）
 C_BACK = (31, 70)
@@ -259,7 +256,6 @@ C_H5_CLOSE = (78, 71)
 C_BACK_KS = (46, 38)
 # 播放页胶囊关闭 × 与激励弹窗「领取奖励」
 C_CAPSULE_X = (186, 78)
-C_REWARD = (207, 514)
 # 在线聊天
 C_INPUT = (107, 826)
 C_RETURN = (361, 794)
@@ -328,18 +324,6 @@ def log(msg, tag=None):
     print(f"[{time.strftime('%H:%M:%S')}] [{tag:<4}] {'  ' * depth}{txt.strip()}", flush=True)
 
 
-def save_shot():
-    """落盘一张待办截图，返回路径；失败返回空串。"""
-    data, err = quick.shot_bytes()
-    if err or not data:
-        return ""
-    os.makedirs(SHOT_DIR, exist_ok=True)
-    p = os.path.join(SHOT_DIR, f"handoff_{int(time.time() * 1000)}.png")
-    try:
-        open(p, "wb").write(data)
-        return p
-    except Exception:
-        return ""
 
 
 def shot_items():
@@ -379,12 +363,6 @@ def hit(items, keywords, skip_titles=False):
     return None
 
 
-def tap_item(item, fallback):
-    """命中点其中心，未命中点兜底坐标。"""
-    if item is not None:
-        quick.tap2(*[int(v) for v in item.center])
-    else:
-        quick.tap2(*fallback)
 
 
 def _source_xml():
@@ -484,38 +462,6 @@ def close_appstore(items=None, nodes=None):
 _AD_ICON_WORDS = ("negative", "feedback", "report", "warn", "alert", "info", "more", "share")
 
 
-def _nav_buttons(nodes=None):
-    """解析导航栏 back / close 按钮中心坐标；找不到对应项为 None。
-
-    优先按可访问性 name 含 back / close 识别；广告负反馈、信息、更多等图标既不当返回也不当关闭。
-    位置兜底：导航栏（y<120）按钮按 x 排序，最左当返回；关闭只取标题左侧候选，最右侧
-    图标视为广告标识排除。每帧动态读真实坐标，不依赖死坐标。
-    """
-    if nodes is None:
-        nodes = _xml_nodes()
-    back = close = None
-    nav_btns = []
-    for n in nodes:
-        if n["type"] != "XCUIElementTypeButton" or n["center"][1] > 120:
-            continue
-        low = (n["name"] or "").lower()
-        if any(w in low for w in _AD_ICON_WORDS):
-            continue
-        if "back" in low:
-            back = n["center"]
-        elif "close" in low or "dismiss" in low or "×" in low or "退出直播" in low:
-            close = n["center"]
-        else:
-            nav_btns.append(n)
-    if back is None or close is None:
-        nav_btns.sort(key=lambda b: b["center"][0])
-        if back is None and nav_btns:
-            back = nav_btns.pop(0)["center"]
-        if close is None:
-            cands = [b for b in nav_btns if b["center"][0] <= 310]
-            if cands:
-                close = cands[0]["center"]
-    return back, close
 
 
 # 占位特征词：旁挂文字只有含这些才视为输入框占位，避免误关联到标题 / 评分
@@ -623,8 +569,6 @@ LOGIN_WORDS = ["手机号快捷登录", "快捷登录", "请输入手机号码",
                "请输入验证码", "第三方账户登录", "我已阅读并同意", "滑块验证", "身份核实",
                "向右滑动滑块", "滑动验证"]
 # 商户聚合流：列表页（多张商户卡片 + 去看看/立即领取），不是单页留资表单
-AGGREGATE_WORDS = ["去看看", "立即领取", "倾情推荐", "条评价", "免费试听", "到店礼",
-                   "商户", "免费体验"]
 
 
 def _source_hit(nodes, words, skip_titles=False):
@@ -644,9 +588,6 @@ def _source_hit(nodes, words, skip_titles=False):
     return None
 
 
-_SYS_ALERT_KW = ("想使用你当前的位置", "想使用您当前的位置", "使用你的位置", "使用您的位置",
-                 "获取你的位置", "获取您的位置", "允许访问", "想访问你的位置", "想访问您的位置",
-                 "想给您发送通知", "想要发送通知", "想给您推送", "想访问你的")
 # 「允许」按钮的文案每版 iOS 都不一样，必须用包含匹配；
 # 但 "不允许" 里也含 "允许"，所以先排掉否定词，否则会把弹窗点成拒绝。
 _ALLOW_DENY = ("不允许", "拒绝", "暂不", "以后", "Don't", "Never", "不允许一次")
@@ -1124,7 +1065,6 @@ LIVE_EXIT_X_ALTS = ((391, 55), (385, 61))
 # 直接掉回任务中心，广告链断在这里。要点「领取奖励」——领完这条才接得上下一条广告，
 # 它打开的往往就是下一条咨询类广告的落地页。
 C_WATCH_PROMO_REWARD = (208, 515)
-C_WATCH_PROMO_CLOSE = (319, 352)   # 仅当领取奖励无效时兜底
 WATCH_PROMO_WORDS = ["再看1个", "再看一个"]
 
 
@@ -1290,20 +1230,6 @@ def wait_countdown(max_wait=None):
     return True
 
 
-def open_consult():
-    """点播放页底部转化 / 咨询按钮；首点常只展开卡片，二次点才跳落地页。"""
-    items = shot_items()
-    btn = hit(items, CONSULT_BTNS, skip_titles=True)
-    # 先按 OCR 命中点；兜底展开态坐标
-    tap_item(btn, C_CONSULT_OPEN)
-    time.sleep(POST_OPEN)
-    # 二次点：若仍是收起卡片，再点一次
-    items = shot_items()
-    btn = hit(items, CONSULT_BTNS, skip_titles=True)
-    if btn is not None:
-        # 展开后按钮位置会变，用新帧坐标，不写死
-        quick.tap2(*btn.center)
-        time.sleep(POST_OPEN)
 
 
 def _in_chat(items):
@@ -1388,17 +1314,6 @@ def gen_name():
     return random.choice(SURNAMES) + random.choice(GIVEN_NAMES)
 
 
-def _first_option(items, used):
-    """取第一个还没点过的单选卡片选项；返回 OcrItem，无则 None。"""
-    for it in items:
-        t = (it.text or "").strip()
-        if not t or len(t) > 10:
-            continue
-        if any(w in t for w in OPTION_WORDS):
-            key = tuple(int(v) for v in it.center)
-            if key not in used:
-                return it
-    return None
 
 
 _NOISE_WORDS = ("km", "公里", "￥", "¥", "预约", "收藏", "导航", "电话", "评分",
@@ -2214,13 +2129,6 @@ def handle_lead():
     log("  表单未找到提交按钮，按兜底返回")
 
 
-def handle_empty():
-    """空结果页：刷新一次，仍空则退出。"""
-    quick.tap2(*C_REFRESH)
-    time.sleep(POST_OPEN)
-    items = shot_items()
-    if hit(items, ["未能匹配", "没有找到"]):
-        log("  刷新后仍为空结果")
 
 
 def browse_in_place(swipes=None, quiet=False):
@@ -2256,33 +2164,6 @@ def _is_goods(items=None):
     return hit(items or shot_items(), GOODS_WORDS) is not None
 
 
-def close_pay(max_tries=4):
-    """退出收银台 / 下单浮层：只点关闭 × 或返回手势，绝不点任何支付按钮。
-
-    × 位置：先按 source 关闭语义节点，再取浮层容器右上角内缩，最后右上角区域；
-    所有点击都限制在 y<700（支付条在底部），点完用支付词是否消失来验证。
-    """
-    log("  收银台页：只退出，不点支付")
-    for i in range(max_tries):
-        items = shot_items()
-        nodes = _xml_nodes()
-        pos = _close_by_name(nodes) or _close_in_zone(items, nodes)
-        if pos is not None and pos[1] < 700 and 30 < pos[0] < 396:
-            quick.tap2(*pos)
-            time.sleep(POST_OPEN)
-            if not _is_pay(shot_items()):
-                log(f"  已退出收银台（点关闭 {pos}）")
-                return True
-            log(f"  {pos} 点了没退出（第 {i + 1}/{max_tries} 次）")
-            continue
-        # 找不到安全的关闭点就只用手势，绝不盲点页面内容
-        quick.go_back(448)
-        time.sleep(POST_OPEN)
-        if not _is_pay(shot_items()):
-            log("  已退出收银台（边缘返回手势）")
-            return True
-        log(f"  手势没退出（第 {i + 1}/{max_tries} 次）")
-    return False
 
 
 _PLAYER_SRC_WORDS = ("说点什么", "已成功领取", "后可领取", "后可领")
@@ -2335,68 +2216,12 @@ def _on_center(items, nodes=None):
     return _is_center(items, nodes)
 
 
-def handle_unknown(items, round_no, depth):
-    """unknown 页面：台账命中先回放；未命中上报待办记录后直接继续兜底，不挂起等待。
-
-    待办留给人工 / Agent 事后处置并回写台账；脚本不阻塞，随后 close_ad 退出本轮。
-    :return: True 已接管回放；False 直接走降级兜底退出。
-    """
-    global _HANDOFF_DOWN_UNTIL
-    humanize_unknown("未知页")
-    if not HANDOFF_ENABLED:
-        return False
-    if time.time() < _HANDOFF_DOWN_UNTIL:
-        return False  # 刚探过还没起来，直接降级，不再等
-    fp = handoff.fingerprint(items)
-    cases = handoff.load_cases()
-    hit_case = handoff.match_case(cases, fp)
-    if hit_case:
-        log(f"  台账命中指纹 {fp}：类型 {hit_case.get('type')}，回放已录动作")
-        handoff.replay(hit_case, quick)
-        return True
-    if fp in _reported_fp:
-        log("  该类页面本轮已记录过，不再重复上报")
-        return False
-    if not handoff.available():
-        _HANDOFF_DOWN_UNTIL = time.time() + 120
-        log("  handoff 服务未启动，未知页面记录跳过（2 分钟内不再探测），降级兜底退出")
-        return False
-    shot_path = save_shot()
-    try:
-        resp = handoff.post_pending(fp, items, shot_path, round_no, depth,
-                                    note="落地页类型未识别，待人工处置")
-        cid = resp.get("id")
-        _reported_fp.add(fp)
-        log(f"  未知页面已记录为待办 {cid}（不等待，继续兜底退出），待人工处理后回写台账")
-    except Exception as e:
-        log(f"  待办记录失败：{type(e).__name__}，降级退出")
-    return False
 
 
 _EXTRA_COIN_WORDS = ("本次有额外", "领取额外金币", "额外多得金币")
 _QUIT_CONFIRM_WORDS = ("忍痛离开", "仍然离开", "确定退出", "确认退出", "确认离开")
 
 
-def dismiss_quit_confirm(items=None):
-    """退出直播 / 退出落地页时的二次确认弹窗：点确认键。
-
-    文案是「真的舍得离开吗 / 退出将失去该报名机会，确认退出吗？」，
-    确认键叫「忍痛离开」，挽留键叫「我也报名」。不点确认键就退不出去——
-    后面的等待和上滑切条全被这层弹窗挡着，现象就是这一条怎么都切不走。
-    """
-    items = items if items is not None else shot_items()
-    if not hit(items, ["真的舍得离开", "退出将失去", "忍痛离开"]):
-        return False
-    # 必须精确等于按钮文案：提示行「退出将失去该报名机会，确认退出吗？」里也含
-    # 「确认退出」这几个字，用子串匹配会点到那行提示上，弹窗根本不关
-    norm = lambda t: (t or "").replace(" ", "").strip()
-    btn = next((it for it in items if norm(it.text) in _QUIT_CONFIRM_WORDS), None)
-    if btn is None:
-        return False
-    quick.tap2(*btn.center)
-    log(f"  二次确认弹窗：点「{btn.text}」退出")
-    time.sleep(0.4)
-    return True
 
 
 def claim_extra_coin(items=None):
@@ -2786,61 +2611,8 @@ def tap_in_aggregate(items):
     return True
 
 
-def handle_opened(kind):
-    """聚合页点开的页面处置：留资表单照填，在线咨询发话术（发完即退，不等结果）。
-
-    :return: True 已按表单 / 咨询处置；False 判是咨询类但抓不到输入框，直接退出。
-    """
-    if kind == "lead":
-        log("  点开的是留资表单，按表单流程填")
-        handle_lead()
-        return True
-    if kind == "chat":
-        nodes = _xml_nodes() or []
-        editable = [n for n in nodes
-                    if n["type"] in ("XCUIElementTypeTextField", "XCUIElementTypeTextView")]
-        if not editable:
-            log("  判为在线咨询但抓不到输入框，不空点，直接退出")
-            return False
-        log("  点开的是在线咨询，按咨询流程发话术")
-        handle_chat()
-        return True
-    return False
 
 
-def back_to_player(tries=3):
-    """从任意落地状态退回广告播放页，退到任务中心就点「领福利」重进广告链。
-
-    与 close_ad 的区别：close_ad 退到任务中心就算完成，这里继续往下走，直到真的
-    停在播放页；中途跳到第三方 App 的点左上返回快手条 + 边缘手势拉回。
-
-    :return: True 已停在广告播放页；False 多轮尝试仍未回链。
-    """
-    for i in range(tries):
-        items = shot_items()
-        if _on_player(items):
-            return True
-        log(f"  返回播放页（第 {i + 1}/{tries} 次尝试）")
-        close_ad()                       # 内部逐层退，退到播放页 / 任务中心即停
-        items = shot_items()
-        if _on_player(items):
-            log("  已回到广告播放页")
-            return True
-        if _on_center(items):
-            log("  停在任务中心，点「领福利」重回广告链")
-            handle_center()
-            time.sleep(POST_OPEN)
-            if _on_player(shot_items()):
-                log("  已回到广告播放页")
-                return True
-            continue
-        if not _back_to_ks():
-            log("  第三方 App 拉不回来，本次放弃")
-            return False
-    ok = _on_player(shot_items())
-    if not ok:
-        log(f"  {tries} 次尝试仍没回到播放页")
-    return ok
 
 
 CLOSE_ZONE = (0.60, 0.05, 0.995, 0.45)   # 右上角候选区（占屏比例，414×896 换算）
@@ -2866,56 +2638,10 @@ def _close_by_name(nodes):
     return n["center"]
 
 
-def _close_in_zone(items=None, nodes=None):
-    """右上角区域兜底：① 小方块节点 ② 弹窗容器右上角内缩 ③ OCR 的 ×/关闭 字符。
-
-    只在按名字找不到时用；每次只给一个候选，由 tap_close 决定点不点、成不成功。
-    """
-    W, H = 414, 896
-    x0, y0, x1, y1 = (CLOSE_ZONE[0] * W, CLOSE_ZONE[1] * H,
-                      CLOSE_ZONE[2] * W, CLOSE_ZONE[3] * H)
-    # 只认 OCR 里的 × / 关闭 字符：几何猜测（小方块 / 容器内缩）会猜到图标上，已去掉
-
-    for it in (items or []):
-        t = (it.text or "").strip()
-        cx, cy = it.center
-        if not (x0 <= cx <= x1 and y0 <= cy <= y1):
-            continue
-        if t in ("×", "✕", "x", "X", "关闭", "关 闭") or "关闭" in t:
-            return (int(cx), int(cy))
-    return None
 
 
-def _popup_gone(before, after):
-    """点完是否真的关掉了：对比前后文案，消失的占多数才算关成功（防止点错跳页也当成功）。"""
-    b = {(it.text or "").strip() for it in before if (it.text or "").strip()}
-    a = {(it.text or "").strip() for it in after if (it.text or "").strip()}
-    gone = b - a
-    return len(gone) >= max(3, int(len(b) * 0.35))
 
 
-def tap_close(max_tries=3):
-    """通用关弹层：按名字定位 → 区域兜底，每次点完验证文案是否消失。
-
-    位置不写死：关闭按钮换到别处也能靠 source 节点 / 容器右上角 / OCR 字符找到。
-    :return: True 已关掉一层；False 找不到或点了没效果。
-    """
-    for i in range(max_tries):
-        items = shot_items()
-        nodes = _xml_nodes()
-        pos = _close_by_name(nodes) or _close_in_zone(items, nodes)
-        if pos is None:
-            log("  右上角没找到关闭按钮，不盲点")
-            return False
-        before = items
-        quick.tap2(*pos)
-        time.sleep(POST_OPEN)
-        after = shot_items()
-        if _popup_gone(before, after):
-            log(f"  已点右上角关闭 {pos}")
-            return True
-        log(f"  {pos} 点了没关掉（第 {i + 1}/{max_tries} 次），换位置")
-    return False
 
 
 # ==================== 任务中心：判定与处置（唯一入口） ====================
@@ -3866,232 +3592,6 @@ def run_ad(round_no):
     log(f"--- 第 {round_no} 轮结束 ---")
 
 
-def _run_once_legacy(round_no):
-    log(f"--- 第 {round_no} 轮开始 ---")
-    # 上一轮可能停在第三方 App / 落地层里，先把快手切回前台再判断：
-    # 否则第一帧抓的是别人家的页面，后面必然判 unknown
-    ensure_unlocked()
-    _back_to_ks()
-    ensure_chain()
-    # 广告刚打开即进咨询 / 落地页填表，不等播放倒计时；落地页操作与播放并行
-    open_consult()
-
-    fallback_reset = False  # 本轮 App 内未退回广告链（True 则跳过本条领取）
-
-    # 逐层处置落地页（聚合流可能再进一层，最多 4 层）
-    for depth in range(4):
-        items = shot_items()
-        grant_system_alert(items)     # 系统定位 / 通知弹窗每进一层都会重弹，先过掉
-        if _resume_play(items):       # 暂停弹窗优先恢复，否则整页会被判成落地页跑偏
-            items = shot_items()
-        if open_popup_main(items):    # 营销福利弹窗：能点主按钮就点，多数直接进咨询会话
-            items = shot_items()      # 弹窗点掉了页面会变，才需要再取一帧
-        GUARD.check_and_handle(items)
-        nodes = _xml_nodes()
-        kind = classify(items, nodes)
-        # 刚点完入口时页面还在渲染，第一帧常常判不出类型：现在取帧只要 0.5 秒，
-        # 比页面加载还快，固定睡 0.15 秒不够。改成连判三次（条件轮询，不是盲等），
-        # 页面 200ms 就绪的第一次重判就能认出来，真正不认识的只多花两帧。
-        for _ in range(2):
-            if kind != "unknown":
-                break
-            time.sleep(POLL_GAP)
-            items = shot_items()
-            nodes = _xml_nodes()
-            kind = classify(items, nodes)
-        if kind == "unknown":
-            blob = " | ".join((it.text or "").replace("|", "/")[:24] for it in items)
-            log(f"  unknown 帧文字：{blob}")
-        log(f"  落地页类型：{kind}（第 {depth + 1} 层）")
-
-        if kind == "rules":
-            # 规则说明层：关掉后重新判这一层，别继续往下走（下面的上滑会被它挡住）
-            close_rules(items)
-            continue
-        if kind == "live":
-            # 直播页夹在广告链里很常见：没有倒计时、没有返回箭头，必须主动退，
-            # 否则就是空等 20 秒 + 卡死。退了落到任务中心就顺手接下一条。
-            if _exit_live():
-                after = shot_items()
-                if _on_center(after):
-                    log("  退出后落在任务中心，接着点领福利")
-                    handle_center()
-                elif not _on_player(after):
-                    # 回桌面再切回 App 通常落在内容流：不是播放页也不是任务中心，
-                    # 直接点入口归位到任务中心接广告链，别让 wait_countdown 白等
-                    if _goto_center():
-                        log("  已从内容流回到任务中心，点领福利接广告链")
-                        handle_center()
-                    else:
-                        log("  回任务中心没成功，本轮跳过")
-                        fallback_reset = True
-            else:
-                fallback_reset = True
-            break
-        if kind == "ksweb":
-            # 快手活动页：点左上返回箭头退出；退到任务中心就顺手接广告链。
-            log("  快手活动页（打卡/白拿），点左上返回")
-            quick.tap2(*C_KS_BACK)
-            time.sleep(1.1)
-            after = shot_items()
-            if _on_center(after):
-                log("  已回任务中心，点领福利接广告链")
-                handle_center()
-            else:
-                quick.tap2(*C_KS_BACK)
-                time.sleep(1.0)
-                after = shot_items()
-                if _on_center(after):
-                    handle_center()
-                else:
-                    log("  活动页退不出去，重开 App 归位")
-                    quick.open_app(TASK_BUNDLE, clean=True)
-                    time.sleep(2.0)
-                    _goto_center()
-            break
-        if kind in ("pay", "goods"):
-            # 商品购买 / 商品详情 / 直播页：一律不点击任何内容（不点商品、不下单、不互动），
-            # 只等这条广告的倒计时走完，再切下一条。
-            # 但这几类页常常先弹一层「真的舍得离开吗」二次确认，不点「忍痛离开」
-            # 退不出去，后面的等待和上滑都会被它挡住。
-            if dismiss_quit_confirm(items):
-                items = shot_items()
-                log(f"  确认退出后判为 {classify(items, _xml_nodes())}")
-            log(f"  {kind} 页：不点击，等倒计时走完直接下一条")
-            wait_countdown()
-            next_ad()
-            # 兜底：切条没生效、还停在收银台，才走安全退出（依然不碰支付按钮）
-            if _is_pay(shot_items()) and not close_pay():
-                fallback_reset = True
-            break
-        if kind == "appstore":
-            # 点「详情」跳进 App Store 了：这一层只做一件事——点「完成」收掉。
-            # 退掉后页面会变（回落地页 / 播放页），continue 让循环重新判一层。
-            if close_appstore(items, nodes):
-                # 点完「完成」这条广告就算看完了：直接去等倒计时切下一条。
-                # 以前这里 continue 重新判层，退回的是广告落地页，于是又走一遍
-                # 浏览 / 点入口 / 退层那一整套 —— 都是多余动作。
-                break
-            fallback_reset = True
-            break
-        if kind == "login":
-            log("  登录/验证墙：不填资料，直接退出")
-            if not close_ad():
-                fallback_reset = True
-            break
-        if kind == "phone":
-            log("  电话咨询型：不拨号，浏览后返回")
-            browse_in_place()
-            if not close_ad():
-                fallback_reset = True
-            break
-        if kind == "empty":
-            browse_in_place()
-            if not close_ad():
-                fallback_reset = True
-            break
-        if kind == "lead":
-            handle_lead()
-            if not close_ad():
-                fallback_reset = True
-            break
-        if kind == "chat":
-            handle_chat()
-            if not close_ad():
-                fallback_reset = True
-            break
-        if kind == "consult":
-            # 挂着咨询入口的落地页：点开它，进了会话就发话术，发完即退。
-            log("  有咨询入口：点开进会话")
-            open_consult()
-            time.sleep(random.uniform(0.6, 1.0))
-            after = shot_items()
-            k2 = classify(after, _xml_nodes())
-            log(f"  点开后判为 {k2}")
-            if k2 in ("lead", "chat"):
-                handle_opened(k2)
-            elif k2 == "pay":
-                close_pay()
-            if not close_ad():
-                fallback_reset = True
-            break
-        if kind == "aggregate":
-            # 聚合列表页：滑一滑、随机点一个卡片进去看看，然后一律退回广告播放页。
-            # 点开后可能是商户详情 / 表单 / 第三方 App / 又一个落地页，统一由
-            # back_to_player 逐层退，退到任务中心也会点「领福利」重新回链。
-            if depth == 0:
-                after = shot_items()
-                if only_live_cards(after):
-                    log("  卡片全是直播入口，不点详情，等倒计时切下一条")
-                    wait_countdown()
-                    next_ad()
-                    break
-                if not tap_in_aggregate(after):
-                    # 第一轮没点中卡片，才滑一轮（上滑+下滑共两次）兜底，再点一次
-                    browse_in_place(1, quiet=True)
-                    after = shot_items()
-                    tap_in_aggregate(after)
-                time.sleep(random.uniform(0.6, 1.2))
-                after = shot_items()
-                kind_after = classify(after, _xml_nodes())
-                log(f"  点开后判为 {kind_after}")
-                if kind_after == "appstore":
-                    # 点「查看详情」直接跳进 App Store：就地收掉，别再交给 back_to_player
-                    # （那条路会在返回手段和画廊判定之间来回打转）
-                    if close_appstore(after):
-                        # 同上：点完「完成」直接进倒计时，别回来再操作落地页
-                        break
-                    fallback_reset = True
-                    break
-                if kind_after in ("lead", "chat"):
-                    # 点开的正是留资表单 / 在线咨询，按对应流程走完再退
-                    handle_opened(kind_after)
-                if not back_to_player():
-                    fallback_reset = True
-            else:
-                log("  仍是聚合页，直接再退一层")
-                if not close_ad():
-                    fallback_reset = True
-            break
-        if kind == "center":
-            log("  任务中心（可能叠着弹层）：关弹窗后点「领福利」回广告链")
-            handle_center()
-            break
-        if kind == "player":
-            if claim_extra_coin(items):
-                items = shot_items()
-                nodes = _xml_nodes()
-                kind = classify(items, nodes)
-                log(f"  领完额外金币，当前判为 {kind}")
-            if kind == "player":
-                log("  仍在播放页，无需落地处置")
-                break
-        if kind == "unknown":
-            handle_unknown(items, round_no, depth)
-            browse_in_place()
-            if not close_ad():
-                fallback_reset = True
-            break
-        # 兜底关闭，避免卡死
-    else:
-        log("  落地页层级超出预期，关闭当前页")
-        if not close_ad():
-            fallback_reset = True
-
-    if fallback_reset:
-        log("  本轮 App 内未退回广告链，跳过本条领取，下一轮继续返回")
-    else:
-        # 落地页操作完成后回到播放页，补齐倒计时再切下一条。
-        # 倒计时没走完就切条 = 这条白看，所以等不到就退回广告链再等一次，
-        # 回不去就本轮收工，绝不带着没走完的倒计时切下一条。
-        if not wait_countdown():
-            if close_ad() and wait_countdown():
-                next_ad()
-            else:
-                fallback_reset = True
-        else:
-            next_ad()
-    log(f"--- 第 {round_no} 轮结束 ---")
 
 
 def run_once(round_no):
