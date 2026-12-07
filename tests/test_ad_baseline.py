@@ -90,5 +90,35 @@ class PureFuncTest(unittest.TestCase):
         self.assertIsNone(self.ad.locate_welfare([H.Item("任务中心", (200, 60))]))
 
 
+class VocabSingleSourceTest(unittest.TestCase):
+    """词表只能有一份定义，且主模块仍能按原名取到（动作层/注入依赖靠 globals）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import ad_vocab
+        cls.vocab = ad_vocab
+        cls.ad = H.load_main()
+
+    def test_main_has_no_duplicate_vocab(self):
+        import ast
+        with open(H.MAIN, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        defined = {t.id for n in tree.body if isinstance(n, ast.Assign)
+                   for t in n.targets if isinstance(t, ast.Name)}
+        overlap = defined & {k for k in self.vocab.__dict__ if k.isupper() or k.startswith("_")}
+        self.assertFalse(overlap, "词表出现双份定义：%s" % sorted(overlap))
+
+    def test_vocab_values(self):
+        self.assertIn("立即抢购", self.vocab.GOODS_WORDS)
+        self.assertIn("客服在线为您服务", self.vocab._CHAT_WORDS)
+        self.assertIn("咨询", self.vocab.CONSULT_ONLY)
+        self.assertTrue(self.vocab._CAPSULE_COUNT_RE.search("17s后可领取765金币"))
+
+    def test_names_visible_in_main_globals(self):
+        for name in ("GOODS_WORDS", "_CHAT_WORDS", "SUBMIT_WORDS", "PAY_WORDS",
+                     "CONSULT_ONLY", "ROW_TOL", "_CAPSULE_COUNT_RE", "_WELFARE_BTNS"):
+            self.assertTrue(hasattr(self.ad, name), "主模块取不到 %s" % name)
+
+
 if __name__ == "__main__":
     unittest.main()
