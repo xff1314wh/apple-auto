@@ -103,7 +103,7 @@ def _confirm_quit_by_nodes(nodes):
     return False
 
 
-def recover(target="player", max_layers=8, bundle=None):
+def recover(target="player", *, max_layers=8, bundle=None):
     """退回 target（"player" / "center"）；成功返回 True。
 
     :param max_layers: 最多尝试的层数，防止在退不掉的页面空转

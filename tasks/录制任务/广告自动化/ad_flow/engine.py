@@ -70,7 +70,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
     log.start_round(round_no)
 
     # 领任务前必须在任务中心；不在就先退回去（这是唯一一次主动回退）
-    if not recover.recover("center", bundle):
+    if not recover.recover("center", bundle=bundle):
         return {"ok": False, "reason": "no_center", "ad": ad}
 
     for step in range(MAX_STEPS):
@@ -112,7 +112,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                     page="engine", act="cycle", tag="WARN")
             if ad["tries"][key] >= 2:
                 ad["errors"].append(key)
-                if not recover.recover("player", bundle):
+                if not recover.recover("player", bundle=bundle):
                     return {"ok": False, "reason": "no_player", "ad": ad}
                 ad["route"].clear()
 
@@ -134,11 +134,11 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 ad["countdown_zero"] = True
             if ad["countdown_zero"]:
                 log.log("倒计时归零，本条广告结束", page="engine", act="finished", tag="OK")
-                recover.recover("center", bundle)
+                recover.recover("center", bundle=bundle)
                 return {"ok": True, "reason": "finished", "ad": ad}
             log.log("%s 的业务做完，倒计时没走完 → 回播放页" % page.NAME,
                     page="engine", act="done")
-            if not recover.recover("player", bundle):
+            if not recover.recover("player", bundle=bundle):
                 return {"ok": False, "reason": "no_player", "ad": ad}
             continue
 
@@ -148,7 +148,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
             log.log("%s 第 %d 次搞不定" % (page.NAME, n), page="engine", act="fail", tag="WARN")
             if n >= 2:
                 ad["errors"].append("%s x%d" % (page.NAME, n))
-                if not recover.recover("player", bundle):
+                if not recover.recover("player", bundle=bundle):
                     return {"ok": False, "reason": "no_player", "ad": ad}
             if ad["tries"].get("unknown", 0) >= 3:
                 log.log("兜底页反复命中 3 次，这条认输", page="engine", act="give_up", tag="ERR")
@@ -160,5 +160,5 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         return {"ok": False, "reason": "bad_return", "ad": ad}
 
     log.log("步数用尽（%d 步）" % MAX_STEPS, page="engine", act="steps", tag="WARN")
-    recover.recover("center", bundle)
+    recover.recover("center", bundle=bundle)
     return {"ok": ad["countdown_zero"], "reason": "steps", "ad": ad}

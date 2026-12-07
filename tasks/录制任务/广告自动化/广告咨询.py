@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # 本文件在 tasks/录制任务/广告自动化/ 下，往上三级才是项目根（core/、data/ 所在）
@@ -124,7 +125,7 @@ def prepare():
     quick.ensure_session()              # App 被杀后旧会话失效，必须重建
     time.sleep(0.3)
     actions.set_target(TASK_BUNDLE)
-    if recover.recover("center", TASK_BUNDLE):
+    if recover.recover("center", bundle=TASK_BUNDLE):
         log.log("已在任务中心", page="main", act="prepare", tag="OK")
         return True
     log.log("归位未确认，按当前页面继续", page="main", act="prepare", tag="WARN")
@@ -246,6 +247,7 @@ def main():
 
     rounds = 0
     timeouts = 0
+    errors = 0          # 连续抛异常的轮数：连挂 3 轮就不是偶发，别原地刷日志
     try:
         while True:
             if deadline and time.time() >= deadline:
@@ -258,8 +260,16 @@ def main():
             try:
                 status = run_once(rounds)
             except Exception as e:
+                errors += 1
                 log.log("第 %d 轮异常：%s: %s" % (rounds, type(e).__name__, str(e)[:90]),
                         page="main", act="round", tag="ERR")
+                # 只打类型和消息看不出哪一行，traceback 是本轮唯一的现场
+                for line in traceback.format_exc().rstrip().splitlines()[-6:]:
+                    print("    " + line, flush=True)
+                if errors >= 3:
+                    print("连续 %d 轮抛异常，收尾退出（这不是偶发，先看上面的 traceback）"
+                          % errors, flush=True)
+                    break
                 status = "done"
 
             if status == "timeout":
@@ -274,13 +284,14 @@ def main():
                     break
             else:
                 timeouts = 0
+                errors = 0
             time.sleep(ROUND_GAP)
     except KeyboardInterrupt:
         print("手动停止")
     finally:
         # 收尾：把快手带回前台并尽量退回任务中心，别把手机停在其他 App 上
         actions.set_target(TASK_BUNDLE)
-        if recover.recover("center", TASK_BUNDLE):
+        if recover.recover("center", bundle=TASK_BUNDLE):
             log.log("收尾完成，已回到任务中心", page="main", act="stop", tag="OK")
         else:
             log.log("收尾未回到任务中心，已尝试切回快手", page="main", act="stop", tag="WARN")

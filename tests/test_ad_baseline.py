@@ -208,6 +208,22 @@ class PlayerPageTest(unittest.TestCase):
         self.assertTrue(ad["left_dirty"], "没读到就保持待重读，别把脏标记清掉")
 
 
+class RecoverSignatureTest(unittest.TestCase):
+    """recover 的层数和 bundle 必须是关键字参数。
+
+    曾经 engine 按位置传 bundle，range("com.kuaishou.nebula") 把每一轮都打断，
+    而测试当时把 recover 整个打桩了，一行日志都没留下。
+    """
+
+    def test_layers_and_bundle_are_keyword_only(self):
+        import inspect
+        import ad_flow.recover as recover
+        sig = inspect.signature(recover.recover)
+        self.assertIs(sig.parameters["max_layers"].kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertIs(sig.parameters["bundle"].kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertEqual(sig.parameters["target"].default, "player")
+
+
 class RegistryTest(unittest.TestCase):
     """注册表契约与优先级。"""
 
