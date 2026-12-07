@@ -37,6 +37,8 @@ _NEED = (
     "gen_name",
     "gen_phone",
     "hit",
+    "is_lead_form",
+    "LIST_FILTER_WORDS",
     "log",
     "pick_select_first",
     "quick",
@@ -83,6 +85,12 @@ def _on_screen(center):
     return 8 <= x <= 406 and 100 <= y <= 850
 
 
+def _is_filter_label(label):
+    """商户列表 / 筛选条噪音文案（全部分类 / 综合 / 排序…），不作为表单选项点。"""
+    t = label or ""
+    return any(w in t for w in LIST_FILTER_WORDS)
+
+
 def handle_lead():
     """通用留资表单：source 优先定位输入框 / 提交按钮，OCR 占位词兜底。
 
@@ -90,6 +98,12 @@ def handle_lead():
     中文名，其余文字框填短文本；协议勾选左侧圆点；提交点到即退，不等结果。
     source 抓不到输入框时（封闭 WebView），退回 OCR 占位词定位。
     """
+    gate_items = shot_items()
+    gate_nodes = _xml_nodes()
+    if not is_lead_form(gate_items, gate_nodes):
+        log("  非表单页，跳过填表")
+        return False
+
     used_opts = set()
     used_opt_names = set()   # 已点过的单选选项文字，二次点会取消选中
     tapped_pts = []          # 已点过的选项中心，label 对不上时按坐标兜底去重
@@ -97,6 +111,7 @@ def handle_lead():
     filled_keys = set()      # 已填输入框语义 key（跨滚动去重）
     filled_kinds = set()     # 已填字段类别：phone / name / text
     agreed = False           # 隐私协议本轮只勾一次
+    idle_screens = 0         # 连续零进展屏数：两屏无增长就停止，不再空滑
     for screen in range(4):
         items = shot_items()
         GUARD.check_and_handle(items)
@@ -153,7 +168,7 @@ def handle_lead():
                     # 卡片容器自身 name 常为空，去重键退化成 label / 坐标，避免空名互相顶掉
                     oname = (opt.get("label") or opt.get("name") or "").strip() or \
                         f"@{int(opt['center'][0])},{int(opt['center'][1])}"
-                    if oname in used_opt_names:
+                    if _is_filter_label(oname) or oname in used_opt_names:
                         continue
                     pt = _ocr_center_of(oname, items) or opt["center"]
                     quick.tap2(*[int(v) for v in pt])
@@ -198,7 +213,8 @@ def handle_lead():
                 todo = [r for r in _ocr_option_rows(fresh)
                         if _on_screen(r[0]["center"])
                         and _under_form_title(r[0]["center"][1], fresh)
-                        and not any(o["label"] in used_opt_names for o in r)]
+                        and not any(_is_filter_label(o["label"])
+                                    or o["label"] in used_opt_names for o in r)]
                 if not todo:
                     break
                 o = todo[0][0]
@@ -241,6 +257,10 @@ def handle_lead():
             # 提交按钮一直吸在屏底，不拦这一下，第一屏就提交了，下面两组永远轮不到。
             progress = (len(tapped_pts) > taps_before
                         or len(filled_fields) > fields_before)
+            idle_screens = 0 if progress else idle_screens + 1
+            if idle_screens >= 2:
+                log("  连续两屏零进展，停止填表")
+                return False
             if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
                 log(f"  本屏做完（勾选 {len(tapped_pts) - taps_before} / 填字段 {len(filled_fields) - fields_before}），下滑一点继续")
@@ -324,7 +344,7 @@ def handle_lead():
             # 只点第一个（旧 _first_option）的话，年龄之后的组永远轮不到。
             for row in _ocr_option_rows(items):
                 for o in row:
-                    if o["label"] in used_opt_names:
+                    if _is_filter_label(o["label"]) or o["label"] in used_opt_names:
                         continue
                     if any(abs(o["center"][0] - x) < 18 and abs(o["center"][1] - y) < 18
                            for x, y in tapped_pts):
@@ -340,6 +360,10 @@ def handle_lead():
                 return False
             progress = (len(tapped_pts) > taps_before
                         or len(filled_fields) > fields_before)
+            idle_screens = 0 if progress else idle_screens + 1
+            if idle_screens >= 2:
+                log("  连续两屏零进展，停止填表")
+                return False
             if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
                 log(f"  本屏做完（勾选 {len(tapped_pts) - taps_before} / 填字段 {len(filled_fields) - fields_before}），下滑一点继续")

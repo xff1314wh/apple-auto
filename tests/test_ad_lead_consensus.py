@@ -106,5 +106,31 @@ class DoFormGateTest(unittest.TestCase):
         self.assertTrue(ad.do_form(None))
 
 
+class LeadFillGuardTest(unittest.TestCase):
+    """填写模块入口安全闸门：非表单页零点击退出。"""
+
+    def _bind_stubs(self, ad, items_seq):
+        al = ad._ad_lead
+        taps = []
+        al.quick = type("Q", (), {"tap2": staticmethod(lambda *a: taps.append(a)),
+                                  "keyboard_shown": staticmethod(lambda: False)})
+        al.shot_items = lambda: items_seq.pop(0) if items_seq else []
+        al._xml_nodes = lambda: []
+        al.log = lambda *a, **k: None
+        al.GUARD = type("G", (), {"check_and_handle": staticmethod(lambda *a: None)})
+        return al, taps
+
+    def test_guard_bails_without_any_tap(self):
+        ad = H.load_main()
+        al, taps = self._bind_stubs(ad, [[H.Item("全部分类", (100, 200)),
+                                          H.Item("综合", (200, 200)),
+                                          H.Item("免费预约", (207, 760))]])
+        gate_calls = []
+        al.is_lead_form = lambda items, nodes: gate_calls.append(1) or False
+        self.assertFalse(al.handle_lead())
+        self.assertEqual(taps, [], "误判页一次都不许点")
+        self.assertEqual(len(gate_calls), 1, "入口必须先过共识裁决闸门")
+
+
 if __name__ == "__main__":
     unittest.main()
