@@ -333,6 +333,43 @@ class MainEntryTest(unittest.TestCase):
         self.assertEqual(self._run("no_next"), "no_next")
 
 
+class RecoverGiveUpTest(unittest.TestCase):
+    """「确定放弃」是认输键，不是返回手段。
+
+    真机 21:08 日志：未知页回退时先点了「确定放弃」，下一帧还在未知页，
+    层数用尽 -> unknown_stuck，一条广告白丢。旧实现把它排在手段表之前，
+    且不受 means / allow_close 约束，所以未知页「只点 <」的口径完全没生效。
+    """
+
+    ITEMS = ("确定放弃", (207, 480))
+
+    def _run(self, allow_close):
+        import ad_flow.actions as actions
+        import ad_flow.collect as collect
+        import ad_flow.recover as recover
+        items = [H.Item(*self.ITEMS), H.Item("业务咨询", (60, 245))]
+        tapped = []
+        with mock.patch.object(collect, "shot", lambda *a, **k: (items, None)), \
+                mock.patch.object(collect, "shot_items", lambda *a, **k: items), \
+                mock.patch.object(collect, "zone_text", lambda *a, **k: ""), \
+                mock.patch.object(actions, "tap",
+                                  lambda *p: tapped.append(tuple(p)) or True), \
+                mock.patch.object(actions, "back_gesture", lambda: True), \
+                mock.patch.object(actions, "sleep", lambda *a: None):
+            recover.recover("player", means=("corner", "gesture"),
+                            allow_close=allow_close, max_layers=2)
+        return tapped
+
+    def test_unknown_recover_never_taps_giveup(self):
+        tapped = self._run(allow_close=False)
+        self.assertNotIn((207, 480), tapped, "只点 < 的口径下绝不能按「确定放弃」")
+        self.assertIn((31, 70), tapped, "应该先试左上角 < 返回箭头")
+
+    def test_recover_still_allows_leave_when_close_allowed(self):
+        tapped = self._run(allow_close=True)
+        self.assertIn((207, 480), tapped, "正常退出流程仍然要能点掉这个确认键")
+
+
 class ConsultPageTest(unittest.TestCase):
     """咨询入口页：任何位置出现「像按钮」的咨询词都要认，且 ORDER 排最高。
 
