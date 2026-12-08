@@ -52,6 +52,7 @@ def new_ad(round_no):
         "route": [],               # 走过的页面轨迹，仅用于日志和防环
         "errors": [],
         "background": 0,           # 切后台次数
+        "unknown_n": 0,            # 兜底页走到第几次（决定"浏览"还是"只返回"）
         "src_budget": 2,           # 还能拉几次 source
         "dirty": True,             # 页面在加载：下一帧先等渲染再采
     }
@@ -220,13 +221,18 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
             ad["tries"][page.NAME] = ad["tries"].get(page.NAME, 0) + 1
             n = ad["tries"][page.NAME]
             log.log("%s 第 %d 次搞不定" % (registry.label(page.NAME), n))
+            if page.NAME == "unknown":
+                # 兜底页已经用「只点 <、不点 ×」的方式退过了，engine 不能再拿全套
+                # 手段退一遍 —— 那一步会点 H5 ×，把整条广告关掉（用户明确禁止）。
+                # 退不动就是页面真坏了，交 main 清后台，别在页面上乱点。
+                ad["errors"].append("unknown x%d" % n)
+                log.log("兜底页退不回去，这条认输，交 main 清后台",
+                        page="engine", act="give_up", tag="ERR")
+                return {"ok": False, "reason": "unknown_stuck", "ad": ad}
             if n >= 2:
                 ad["errors"].append("%s x%d" % (page.NAME, n))
                 if not recover.recover("player", bundle=bundle):
                     return {"ok": False, "reason": "no_player", "ad": ad}
-            if ad["tries"].get("unknown", 0) >= 3:
-                log.log("兜底页反复命中 3 次，这条认输", page="engine", act="give_up", tag="ERR")
-                return {"ok": False, "reason": "unknown_stuck", "ad": ad}
             continue
 
         log.log("页面返回了合同外的结果 %r" % (res,), page="engine", act="bad_return", tag="ERR")

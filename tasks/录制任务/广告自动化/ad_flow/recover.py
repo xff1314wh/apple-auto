@@ -103,11 +103,16 @@ def _confirm_quit_by_nodes(nodes):
     return False
 
 
-def recover(target="player", *, max_layers=8, bundle=None):
+def recover(target="player", *, max_layers=8, bundle=None,
+            means=None, allow_close=True):
     """退回 target（"player" / "center"）；成功返回 True。
 
     :param max_layers: 最多尝试的层数，防止在退不掉的页面空转
     :param bundle:     本轮目标 App，用于第三方 App 归位；None 表示不切前台
+    :param means:      只允许用这些固定手段，None = 全部。可选 "h5x"/"corner"/"gesture"
+                       未知页面往上退时只能给 ("corner", "gesture")：
+                       未知页的 × 往往是"关闭整个 H5/广告"，点下去广告链就断了。
+    :param allow_close: source 段是否允许点"关闭/×"按钮；False 时只认 back
     """
     if target not in ("player", "center"):
         raise ValueError("target 只能是 player / center，收到 %r" % target)
@@ -120,7 +125,7 @@ def recover(target="player", *, max_layers=8, bundle=None):
     for step in range(max_layers):
         if not _back_to_app(bundle):
             return False
-        items = collect.shot_items()
+        items, shot = collect.shot()
         if not items:
             time.sleep(0.2)
 
@@ -133,7 +138,7 @@ def recover(target="player", *, max_layers=8, bundle=None):
             log.log("已到达 %s，停止返回" % target, page=PAGE, act="done", tag="OK")
             return True
 
-        zone = collect.zone_text()
+        zone = collect.zone_text(shot)
         if _reached(target, items, zone):
             log.log("顶部胶囊在（%s），已到达 %s" % (zone[:16], target),
                     page=PAGE, act="done", tag="OK")
@@ -146,13 +151,24 @@ def recover(target="player", *, max_layers=8, bundle=None):
             time.sleep(0.25)
             continue
 
-        if pops.dismiss(items):
+        # 退页面时不接新广告：这里点「领取奖励」等于一边往外退一边往里进
+        if pops.dismiss(items, skip=("next_ad",)):
             continue
 
+        # 手段只留真正的「返回」。胶囊 × 不在这里：
+        # 倒计时没走完点它弹「再看N秒」挽留层，走完点它弹「再看1个」接了下一条，
+        # 它不是退出手段，是切条手段，混进回退只会越退越深（真机踩过）。
         acts = [("h5x", coords.get("h5_close"), "H5 容器 × 关整页"),
                 ("corner", coords.get("h5_back"), "左上返回箭头"),
-                ("gesture", None, "右缘右滑返回"),
-                ("capsule", coords.get("capsule_x" if False else "player_capsule_x"), "胶囊 ×")]
+                ("gesture", None, "右缘右滑返回")]
+        if means is not None:
+            acts = [a for a in acts if a[0] in means]
+        # 播放页左上角就是那颗胶囊、再往左是「广告」角标：h5x (78,71) 点的是胶囊，
+        # corner (31,70) 点的是角标，两个都会误触。顶部有胶囊、或有「继续观看」挽留层，
+        # 就说明人还在播放页，只留右滑。
+        if _capsule_item(items) is not None \
+                or hit(items, ("继续观看", "继续播放", "点击继续")) is not None:
+            acts = [a for a in acts if a[0] == "gesture"]
         pending = [a for a in acts if a[0] not in tried]
         if pending:
             key, ctr, label = pending[0]
@@ -195,8 +211,9 @@ def recover(target="player", *, max_layers=8, bundle=None):
                 if n["type"] == "XCUIElementTypeButton" and n["center"][1] <= 110
                 and not any(w in (n["name"] or "") for w in _AD_ICON_WORDS)]
         done = next((n["center"] for n in navs if "完成" in (n["name"] or "")), None)
-        close = next((n["center"] for n in navs
-                      if any(w in (n["name"] or "").lower() for w in ("close", "dismiss", "×", "关闭"))), None)
+        close = None if not allow_close else next(
+            (n["center"] for n in navs
+             if any(w in (n["name"] or "").lower() for w in ("close", "dismiss", "×", "关闭"))), None)
         back = next((n["center"] for n in navs
                      if any(w in (n["name"] or "").lower() for w in ("back", "返回"))), None)
         if back is None:
@@ -210,6 +227,17 @@ def recover(target="player", *, max_layers=8, bundle=None):
         else:
             btn = hit(collect.shot_items(), ["返回", "关闭", "完成", "跳过"])
             if btn is None:
+                # 已经退到快手自己的页面（首页 / 发现页），没有"返回"可点。
+                # 回任务中心要靠入口往前走：红包球，或「我」页的「做任务兑好礼」。
+                # 不补这一步，退完就停在首页，下一轮开头直接 no_center（真机连续踩）。
+                if target == "center" and "entry" not in tried:
+                    tried.add("entry")
+                    entry = hit(items, ["做任务", "兑好礼"])
+                    pos = entry.center if entry is not None else coords.get("center_red_ball")
+                    actions.tap(*[int(v) for v in pos])
+                    log.log("点任务中心入口 %s" % (tuple(int(v) for v in pos),))
+                    time.sleep(1.6)                 # H5 任务中心要加载
+                    continue
                 log.log("WebView 也没有返回按钮，停止空点", page=PAGE, act="give_up", tag="ERR")
                 return False
             actions.tap(*[int(v) for v in btn.center])

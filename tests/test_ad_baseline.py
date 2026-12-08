@@ -331,6 +331,41 @@ class MainEntryTest(unittest.TestCase):
         self.assertEqual(self._run("no_next"), "no_next")
 
 
+class UnknownPageTest(unittest.TestCase):
+    """兜底页：先拟人浏览，再只用 < 回上一级，绝不点 ×。"""
+
+    def test_browse_then_return_without_close(self):
+        import ad_flow.actions as actions
+        import ad_flow.pages.unknown as unknown
+        import ad_flow.recover as recover
+        calls = []
+        ad = {}
+
+        def fake_recover(*a, **k):
+            calls.append(k)
+            return True
+
+        with mock.patch.object(actions, "swipe", lambda *a, **k: True),                 mock.patch.object(unknown.time, "sleep", lambda *a: None),                 mock.patch.object(recover, "recover", fake_recover):
+            unknown.act({"items": []}, ad)
+            self.assertEqual(calls, [], "第 1 次只浏览，不急着退")
+            res = unknown.act({"items": []}, ad)
+
+        self.assertEqual(len(calls), 1, "第 2 次才开始回上一级")
+        self.assertEqual(calls[0]["means"], ("corner", "gesture"), "只能用 < 和右滑")
+        self.assertFalse(calls[0]["allow_close"], "禁用 X / 关闭按钮")
+        self.assertEqual(res, "advanced")
+
+    def test_returns_fail_after_retries(self):
+        import ad_flow.actions as actions
+        import ad_flow.pages.unknown as unknown
+        import ad_flow.recover as recover
+        ad = {}
+        with mock.patch.object(actions, "swipe", lambda *a, **k: True),                 mock.patch.object(unknown.time, "sleep", lambda *a: None),                 mock.patch.object(recover, "recover", lambda *a, **k: False):
+            self.assertEqual(unknown.act({"items": []}, ad), "advanced")   # 浏览
+            self.assertEqual(unknown.act({"items": []}, ad), "advanced")   # 退第 1 次
+            self.assertEqual(unknown.act({"items": []}, ad), "fail")       # 退第 2 次还是不行
+
+
 class NextFlowTest(unittest.TestCase):
     """换条成功的唯一判据：新的、还在倒计时的胶囊。
 
