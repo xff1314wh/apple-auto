@@ -52,7 +52,9 @@ def new_ad(round_no):
         "route": [],               # 走过的页面轨迹，仅用于日志和防环
         "errors": [],
         "background": 0,           # 切后台次数
-        "unknown_n": 0,            # 兜底页走到第几次（决定"浏览"还是"只返回"）
+        "unknown_n": 0,
+        "next_n": 0,               # 同一个页面连着几步只会说"交回引擎"
+        "next_at": None,            # 兜底页走到第几次（决定"浏览"还是"只返回"）
         "consult_tried": [],       # 已点过的咨询入口坐标（同一位置不点第二次）
         "src_budget": 2,           # 还能拉几次 source
         "dirty": True,             # 页面在加载：下一帧先等渲染再采
@@ -192,6 +194,24 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
             continue
 
         if res == "next":
+            # 页面说"交回引擎"却什么都没干。正常情况下 1~2 步就会换页。
+            # 连着 4 步还是同一个页面在交回，说明它其实没辙了 —— 再 continue
+            # 就是纯空转，把 12 步和 240 秒预算一起烧光（goods 逛完一直 match
+            # 就是这么转的）。这时退回去重新认页，让别的页面接手。
+            if ad.get("next_at") == page.NAME:
+                ad["next_n"] = ad.get("next_n", 0) + 1
+            else:
+                ad["next_at"] = page.NAME
+                ad["next_n"] = 1
+            if ad["next_n"] >= 4 and page.NAME != "unknown":
+                log.log("%s 连着 %d 步没动作，退回去重新认页"
+                        % (registry.label(page.NAME), ad["next_n"]), tag="WARN")
+                ad["next_n"] = 0
+                ad["next_at"] = None
+                ad["errors"].append("%s 一直空转" % registry.label(page.NAME))
+                if not recover.recover("player", bundle=bundle):
+                    return {"ok": False, "reason": "no_player", "ad": ad}
+                continue
             actions.sleep(0.2)
             continue
 

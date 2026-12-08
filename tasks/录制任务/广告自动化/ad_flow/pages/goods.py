@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """商品页 / 商品详情页：任务是"逛"——随机点一栏，点过的不重复。
 
-参数（都在下面三个常量里，改逛多久只动这里）：
-    GOODS_TAPS_MIN  最少随机点几栏，低于这个不算逛过（任务硬要求）
-    GOODS_TAPS_MAX  最多几栏，防止把 240 秒预算耗在商品页
-    GOODS_SCROLL    栏都点过之后是否再滑一屏
+参数（都在下面两个常量里）：
+    GOODS_TAPS_MAX  最多查看几个商品（任务口径：滑一屏 + 看一个）
+    GOODS_SCROLL    没识别到商品栏时是否下滑一屏再找
 """
 import random
 import time
@@ -15,14 +14,19 @@ from ad_page import _is_goods
 NAME = "goods"
 PAGE = NAME
 
-GOODS_TAPS_MIN = 2
-GOODS_TAPS_MAX = 5
+GOODS_TAPS_MAX = 1
 GOODS_SCROLL = True
 _TOP = 120
 _BOTTOM = 760
 
 
 def match(frame, ad):
+    # 逛够了就不再抢页面。旧实现只判 _is_goods，看完商品还是 True，
+    # act 就一路走「已查看 N 个商品，交回引擎」→ return "next" 空转，
+    # 而引擎对 next 只是 continue，页面没变就一步一句重复到 12 步用尽
+    # （真机日志：第3轮 S8~S12，每步 1 秒，倒计时完全没人管）。
+    if ad.get("goods_taps", 0) >= GOODS_TAPS_MAX:
+        return False
     return _is_goods(frame["items"])
 
 
@@ -41,7 +45,8 @@ def _key(card):
 
 def act(frame, ad):
     if ad["goods_taps"] >= GOODS_TAPS_MAX:
-        log.log("已随机点过 %d 栏（上限），不再点" % ad["goods_taps"], page=PAGE, act="browse")
+        # match 已经挡掉了，正常走不到这里
+        log.log("商品看够了，让后面的页面接手", page=PAGE, act="finish")
         return "next"
 
     card = _pick(frame, ad)
@@ -49,20 +54,17 @@ def act(frame, ad):
         actions.tap(*card["center"])
         ad["goods_seen"].add(_key(card))
         ad["goods_taps"] += 1
-        log.log("随机点第 %d 栏「%s」(%d,%d)"
-                % (ad["goods_taps"], card["label"][:10], card["center"][0], card["center"][1]),
+        log.log("查看商品「%s」(%d,%d)"
+                % (card["label"][:10], card["center"][0], card["center"][1]),
                 page=PAGE, act="tap")
         time.sleep(0.6)
         return "advanced"
 
-    # 栏都点过了：逛够就停，没逛够就下滑换一屏再找
-    if ad["goods_taps"] < GOODS_TAPS_MIN:
-        if GOODS_SCROLL and actions.swipe(207, 660, 207, 430, 0.25):
-            log.log("本屏栏都点过，下滑换一屏（已点 %d 栏）" % ad["goods_taps"],
-                    page=PAGE, act="scroll")
-            time.sleep(0.4)
-            return "advanced"
-        log.log("商品栏不足 %d 且滑不动，按逛完处理" % GOODS_TAPS_MIN,
-                page=PAGE, act="short", tag="WARN")
-    log.log("商品页逛完（%d 栏），交回引擎" % ad["goods_taps"], page=PAGE, act="finish")
+    # 没识别到商品栏：下滑一屏浏览，下一帧再找
+    if GOODS_SCROLL and actions.swipe(207, 660, 207, 430, 0.25):
+        log.log("没识别到商品栏，下滑一屏再找（已看 %d 个）" % ad["goods_taps"],
+                page=PAGE, act="scroll")
+        time.sleep(0.4)
+        return "advanced"
+    log.log("商品页没可点商品，交回引擎", page=PAGE, act="finish", tag="WARN")
     return "next"
