@@ -7,13 +7,34 @@
 import re
 import time
 
-from ad_flow import actions, log
-from ad_page import _capsule_item, _countdown_done, _on_player, hit
+from ad_flow import actions, collect, coords, log
+from ad_page import (_capsule_from_nodes, _capsule_item, _capsule_pending,
+                     _countdown_done, _is_goods, _is_pay, _on_player, hit)
+from ad_vocab import _CHAT_WORDS
 
 NAME = "player"
 PAGE = NAME
 NEXT = ["再看1个", "领取奖励", "去领取", "再领一次"]
+# 挽留层：「再看N秒可得X金币」+「继续观看」。它盖在播放页上，本身就是播放页的一部分，
+# 拿它当判据才不会把"播放页+挽留层"判成未知页（真机踩过：判不出就回退，
+# 回退的 H5 ×/左上箭头 在播放页上全是误点，越退越乱）。
+RESUME = ("继续观看", "继续播放", "点击继续")
 WAIT = 1.0           # 每圈等多久再看一眼；太小浪费帧，太大拖时间
+SEC_FALLBACK = 15    # 胶囊秒数读不出来时兜底等多少秒
+RENDER_WAIT = 2.0    # 点完入口/页面跳转后，等落地页渲染完再认页（半渲染帧会被判 unknown）
+
+# 底部广告条的详情入口。任务要求：播放页的广告条都要点进去看，不是等倒计时结束才点。
+# 文案每条都不一样（查看详情 / 立即下载 / 看详情 / 点击并浏览15秒 额外得300金币…），
+# 枚举永远追不上，所以按语义特征认：底部条里出现"看/浏览/下载/安装/详情/逛"这类
+# 动作词，那一条就是入口。
+_DETAIL_RE = re.compile(r"详情|下载|安装|浏览|查看|了解|逛逛|逛一逛|去逛|体验|咨询|免费预约|美团商增学培|热门推荐不要错过|想学运动技能")
+# 「点击并浏览15秒 额外得300金币」这类：点了会跳到淘宝/天猫，要求在里面待够 N 秒
+# 再切回快手，不待够拿不到这条奖励。
+_BROWSE_RE = re.compile(r"浏览\s*(\d{1,2})\s*秒")
+DETAIL_Y = 500       # 只认屏幕下半部分的广告条；顶部胶囊一带不算
+
+
+_SEC = re.compile(r"(\d{1,3})\s*(?:s|秒)")
 
 
 def _seconds(items):
@@ -25,35 +46,166 @@ def _seconds(items):
     cap = _capsule_item(items)
     if cap is None:
         return None
-    m = re.search(r"(\d{1,3})\s*(?:s|秒)", cap.text or "")
+    m = _SEC.search(cap.text or "")
     return int(m.group(1)) if m else None
 
 
+def _capsule_x(items):
+    """胶囊右上角那个 × 的位置。
+
+    胶囊宽度随文案变（「18s后可领取765金币×」和「已成功领取531金币×」都不一样），
+    所以不能写死坐标，按这条 OCR 的右边界往回退 8 像素。
+    """
+    cap = _capsule_item(items)
+    if cap is None or not cap.box:
+        return coords.get("player_capsule_x")
+    xs = [p[0] for p in cap.box]
+    return int(max(xs) - 8), int(cap.center[1])
+
+
+def _detail_target(items):
+    """在底部广告条里找可点的详情入口；找不到返回 None。
+
+    只认屏幕下半部分（y > DETAIL_Y），避开顶部胶囊和正文大字。
+    同一行往往同时读出广告主名和按钮文案，取最靠下那条 —— 按钮贴在卡片底边。
+    """
+    cands = [it for it in items
+             if it.center[1] > DETAIL_Y and _DETAIL_RE.search(it.text or "")]
+    if not cands:
+        return None
+    return max(cands, key=lambda it: it.center[1])
+
+
 def match(frame, ad):
-    return _on_player(frame["items"]) or _capsule_item(frame["items"]) is not None
+    items = frame["items"]
+    if _on_player(items) or hit(items, RESUME) is not None:
+        return True
+    # OCR 被广告大字压住时，用 source 原生胶囊节点兜底（大字压不住 source）。
+    # 会话 / 商品 / 支付页顶部也可能挂胶囊，先按这些特征排除。
+    nodes = frame.get("nodes") or collect.nodes()
+    ad["_src_nodes"] = nodes
+    if _capsule_from_nodes(nodes) is None:
+        return False
+    if hit(items, _CHAT_WORDS) is not None:
+        return False
+    return not (_is_goods(items) or _is_pay(items))
 
 
 def act(frame, ad):
-    sec = _seconds(frame["items"])
-    if sec is not None:
-        if ad["left_dirty"] or ad["left"] != sec:
-            log.log("胶囊读秒：剩 %ds" % sec, page=PAGE, act="clock")
-        ad["left"] = sec
-        ad["left_dirty"] = False
-    elif ad["left_dirty"]:
-        log.log("胶囊没读到秒数，按还没走完处理", page=PAGE, act="clock", tag="WARN")
-        ad["left"] = 1
+    # ① 先把详情点掉（每条广告只点一次，点完回来倒计时接着走）
+    if not ad.get("detail_clicked"):
+        btn = _detail_target(frame["items"])
+        if btn is not None:
+            ad["detail_clicked"] = True
+            actions.tap(*btn.center)
+            log.log("点「%s」进详情，下一帧重新认页给对应操作" % (btn.text or "")[:10])
 
-    if _countdown_done(frame["items"]) or (ad["left"] is not None and ad["left"] <= 0):
+            # 「点击并浏览15秒」这种，点了就跳到淘宝/天猫，要在它规定的秒数里待够，
+            # 不待够拿不到这条的奖励。等完自己切回快手，回来继续倒计时。
+            m = _BROWSE_RE.search(btn.text or "")
+            if m:
+                dwell = int(m.group(1))
+                time.sleep(1.0)                       # 等跳转提示出来
+                log.log("去别的 App 浏览 %d 秒，等够再切回" % dwell)
+                # 这段只能纯等。等待里一旦去点弹窗，actions.tap 出门前会校验前台，
+                # 一发现前台是京东/淘宝就把人拉回快手，15 秒实际只待了几秒（真机踩过）。
+                time.sleep(dwell)
+                actions.activate(actions.target())
+                log.log("浏览够 %d 秒，已切回快手" % dwell)
+                time.sleep(0.6)
+                ad["left_dirty"] = True
+                return "advanced"
+
+            # 等页面先渲染完再让引擎采帧。刚跳过去就 OCR 读到的是半渲染页面，
+            # App Store 的标题/按钮还没出来，会被判成未知页（真机踩过）。
+            time.sleep(RENDER_WAIT)
+            return "advanced"
+
+    # ② 读胶囊上的剩余秒数。显示多少就等多少，等完再点胶囊 ×。
+    #    读不到秒数（胶囊被广告大字挡住）就按兜底 15 秒等一次，不逐秒轮询。
+    nodes = frame.get("nodes") or ad.get("_src_nodes") or collect.nodes()
+    node_cap = _capsule_from_nodes(nodes)
+    sec = None
+    if node_cap is not None:
+        m = _SEC.search(node_cap["text"] or "")
+        sec = int(m.group(1)) if m else None
+    if sec is None:
+        sec = _seconds(frame["items"])
+
+    if sec is None:
+        done = _countdown_done(frame["items"])
+        if not done and node_cap is not None:
+            done = not _capsule_pending(node_cap["text"])
+        if done:
+            # 胶囊已经是「已成功领取」= 这条播完了，点 × 接下一条
+            ad["countdown_zero"] = True
+            cap = _capsule_item(frame["items"])
+            same = cap is not None and ad.get("capsule_last") == (cap.text or "")
+            n = ad.get("capsule_taps", 0)
+            if same and n >= 1:
+                # 同一个胶囊刚点过还没反应，再点就是重复点（真机踩过连点两次）。
+                # 返回 done 交给 engine：countdown_zero 已置位，engine 会调
+                # next_flow 走换条状态机（它按帧决定再点 × 还是改走任务中心出口）。
+                # 这里返回 next 就是空转 —— 连续 player 不算横跳，能一直烧到爆预算。
+                log.log("同一颗胶囊刚点过，交给换条状态机")
+                time.sleep(1.0)
+                return "done"
+            pos = _capsule_x(frame["items"])
+            if pos is not None and n < 2:
+                ad["capsule_taps"] = n + 1
+                if cap is not None:
+                    ad["capsule_last"] = cap.text or ""
+                actions.tap(*pos)
+                log.log("已成功领取，点胶囊 × 接下一条")
+                time.sleep(1.0)
+                return "advanced"
+            log.log("结算态没有 × 可点，交给换条状态机")
+            return "done"
+
+        # 15s 兜底只在：点过详情、且已经在播放页读到过一轮秒数之后。
+        # 刚回退 / 跳详情回来（left_dirty=True）胶囊还没渲染出来，先短等一帧
+        # 重判，不一上来就干等 15 秒。
+        if ad.get("detail_clicked") and not ad.get("left_dirty"):
+            log.log("点过详情后胶囊读不出秒数，按 %ds 兜底等" % SEC_FALLBACK)
+            ad["left_dirty"] = True
+            time.sleep(SEC_FALLBACK)
+            return "next"
+        log.log("胶囊秒数还没出来，等渲染后重判")
+        time.sleep(WAIT)
+        return "next"
+
+    ad["left"] = sec
+    ad["left_dirty"] = False
+
+    if sec <= 1:
+        ad["countdown_zero"] = True
+        cap = _capsule_item(frame["items"])
+        same = cap is not None and ad.get("capsule_last") == (cap.text or "")
+        n = ad.get("capsule_taps", 0)
+        if same and n >= 1:
+            log.log("同一颗胶囊刚点过，交给换条状态机")
+            time.sleep(1.0)
+            return "done"
+        pos = _capsule_x(frame["items"])
+        if pos is not None and n < 2:
+            ad["capsule_taps"] = n + 1
+            if cap is not None:
+                ad["capsule_last"] = cap.text or ""
+            actions.tap(*pos)
+            log.log("倒计时到 0，点胶囊 × 接下一条")
+            time.sleep(0.8)
+            return "advanced"
+
         btn = hit(frame["items"], NEXT)
         if btn is not None:
             actions.tap(*btn.center)
-            log.log("倒计时归零，点「%s」" % (btn.text or "")[:8], page=PAGE, act="next_ad")
+            log.log("点「%s」接下一段" % (btn.text or "")[:8])
             time.sleep(0.4)
-        else:
-            log.log("倒计时归零，等引擎收尾", page=PAGE, act="done", tag="OK")
-        ad["countdown_zero"] = True
+            return "advanced"
+
+        log.log("倒计时归零，没东西可点，交给引擎收尾")
         return "done"
 
-    time.sleep(WAIT)
+    log.log("胶囊还剩 %ds，等它走完再点" % sec)
+    time.sleep(sec)
     return "next"

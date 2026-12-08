@@ -205,6 +205,8 @@ def run_ad(round_no):
         log.log("  ! %s" % e, page="main", act="round", tag="ERR")
     if r.get("reason") == "offline":
         return "offline"
+    if r.get("reason") == "no_next":
+        return "no_next"          # 倒计时走完但没换到下一条：要清后台，不能当成正常
     if r.get("reason") in ("budget", "steps", "no_player", "background"):
         return "timeout"
     return "done"
@@ -306,9 +308,10 @@ def main():
             if status == "offline":
                 print("WDA / 设备掉线，整场结束（重新插线后再跑）", flush=True)
                 break
-            if status == "timeout":
-                print("第 %d 轮超时，清后台重拉后继续" % rounds, flush=True)
-                if not hard_recover("单条广告跑满预算"):
+            if status in ("timeout", "no_next"):
+                print("第 %d 轮%s，清后台重拉后继续"
+                      % (rounds, "超时" if status == "timeout" else "没换到下一条"), flush=True)
+                if not hard_recover("单条广告跑满预算" if status == "timeout" else "换条失败"):
                     print("重拉失败，收尾退出", flush=True)
                     break
                 timeouts += 1

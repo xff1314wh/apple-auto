@@ -140,11 +140,52 @@ class PopupRuleTest(unittest.TestCase):
         self.assertAlmostEqual(y, 478, delta=30, msg="应点「继续观看」而不是 × / 换一个广告")
 
     def test_watch_promo_not_stolen_by_resume(self):
-        """「再看1个视频得更多金币」不是挽留层，不能被 resume 规则抢走。"""
+        """「再看1个视频得更多金币」不是挽留层：它归 next_ad，点主按钮。
+
+        点右侧 × 会直接掉回任务中心，广告链就断在这里（旧实现踩过）。
+        """
         import ad_flow.pops as pops
         items = [H.Item("再看1个视频得更多金币", (207, 430)),
                  H.Item("领取奖励", (207, 520))]
+        got = pops.detect(items, [])
+        self.assertIsNotNone(got, "下一条广告浮层必须被认出来并点掉")
+        self.assertEqual(got["kind"], "next_ad")
+        self.assertEqual(got["label"], "领取奖励", "必须点主按钮，不是 ×")
+        self.assertEqual((got["x"], got["y"]), (207, 520))
+
+    def test_live_coupon_popup_closes_by_x(self):
+        """直播间「主播新人券」红包层：认成 live_promo，点浮层底部的 ×。
+
+        这层写着「领取后自动关注」+ 一颗「领」+ 一行「领取奖励」。
+        它既不能当 next_ad（点了会开到主播资料卡 / 直接关注），
+        也不能不管（模态层压着整条直播，不关点不动任何东西）。
+        × 在浮层最后一行「领取后自动关注」(y=563) 正下方 40pt。
+        """
+        import ad_flow.pops as pops
+        items = [H.Item("主播新人券", (155, 291)),
+                 H.Item("14", (140, 366)),
+                 H.Item("领取后自动关注", (209, 563)),
+                 H.Item("领取奖励", (207, 513)),
+                 H.Item("进店", (350, 644))]
+        got = pops.detect(items, [])
+        self.assertIsNotNone(got, "红包浮层必须被认出来并关掉")
+        self.assertEqual(got["kind"], "live_promo")
+        self.assertEqual((got["x"], got["y"]), (209, 603), "× 在锚点下方，不是点「领取奖励」")
+        self.assertNotEqual(got["y"], 513, "绝不能点「领取奖励」")
+
+    def test_bare_reward_without_coupon_layer_is_nothing(self):
+        """只有「领取奖励」一个词、没有红包层证据时，什么都不该做。"""
+        import ad_flow.pops as pops
+        items = [H.Item("领取奖励", (207, 513))]
         self.assertIsNone(pops.detect(items, []))
+
+    def test_recover_skips_next_ad(self):
+        """退页面时不许接新广告，否则一路越退越深。"""
+        import ad_flow.pops as pops
+        items = [H.Item("再看1个视频得更多金币", (207, 430)),
+                 H.Item("领取奖励", (207, 520))]
+        self.assertIsNotNone(pops.detect(items, []))
+        self.assertIsNone(pops.detect(items, [], skip=("next_ad",)))
 
     def test_location_popup_picks_allow(self):
         """系统定位弹窗必须点「允许」；「不允许」里也含「允许」，不能被误选。"""

@@ -133,7 +133,7 @@ class ConsultPoolTest(unittest.TestCase):
 
 
 class GoodsPageTest(unittest.TestCase):
-    """商品页：随机点一栏是任务要求，点过的不重复，到上限就停。"""
+    """商品页：滑一屏 + 看一个，不重复点同一栏，到上限就停。"""
 
     @classmethod
     def setUpClass(cls):
@@ -158,13 +158,14 @@ class GoodsPageTest(unittest.TestCase):
         self.assertEqual(ad["goods_taps"], 1)
         self.assertEqual(len(taps), 1, "一次只点一栏")
 
-    def test_same_column_not_tapped_twice(self):
+    def test_only_one_item_viewed(self):
         ad = {"goods_seen": set(), "goods_taps": 0}
         for _ in range(3):
             with mock.patch.object(self.actions, "tap", lambda *a, **k: True), \
                     mock.patch.object(self.goods.time, "sleep", lambda *a: None):
                 self.goods.act({"items": self._items(), "nodes": []}, ad)
-        self.assertEqual(len(ad["goods_seen"]), 3, "三栏各点一次，不是同一栏点三次")
+        self.assertEqual(ad["goods_taps"], 1, "只查看一个商品")
+        self.assertEqual(len(ad["goods_seen"]), 1, "不重复点同一栏")
 
     def test_stops_at_max_taps(self):
         ad = {"goods_seen": set(), "goods_taps": self.goods.GOODS_TAPS_MAX}
@@ -219,7 +220,8 @@ class PlayerPageTest(unittest.TestCase):
         import ad_flow.pages.player as player
         ad = {"left": None, "left_dirty": True}
         items = [H.Item("18s后可领取758金币", (116, 79))]
-        with mock.patch.object(player.time, "sleep", lambda *a: None):
+        with mock.patch.object(player.time, "sleep", lambda *a: None), \
+                mock.patch.object(player.collect, "nodes", lambda: []):
             res = player.act({"items": items, "nodes": []}, ad)
         self.assertEqual(res, "next")
         self.assertEqual(ad["left"], 18)
@@ -228,11 +230,35 @@ class PlayerPageTest(unittest.TestCase):
     def test_unreadable_clock_waits(self):
         import ad_flow.pages.player as player
         ad = {"left": None, "left_dirty": True}
-        with mock.patch.object(player.time, "sleep", lambda *a: None):
+        with mock.patch.object(player.time, "sleep", lambda *a: None), \
+                mock.patch.object(player.collect, "nodes", lambda: []):
             res = player.act({"items": [H.Item("说点什么", (170, 640))], "nodes": []}, ad)
         self.assertEqual(res, "next")
-        self.assertEqual(ad["left"], 1, "读不到秒数按 1 秒处理，不用旧值硬判")
+        self.assertIsNone(ad["left"], "读不到秒数就等，不伪造 1 秒（伪造会提前点胶囊 ×）")
         self.assertTrue(ad["left_dirty"], "没读到就保持待重读，别把脏标记清掉")
+
+    def test_fallback_waits_short_when_dirty(self):
+        """刚回退/跳转回来 dirty=True：点过详情也先短等重判，不干等 15s。"""
+        import ad_flow.pages.player as player
+        ad = {"detail_clicked": True, "left": None, "left_dirty": True}
+        slept = []
+        with mock.patch.object(player.time, "sleep", lambda s: slept.append(s)), \
+                mock.patch.object(player.collect, "nodes", lambda: []):
+            res = player.act({"items": [H.Item("说点什么", (170, 640))], "nodes": []}, ad)
+        self.assertEqual(res, "next")
+        self.assertEqual(slept, [player.WAIT], "dirty=True 只短等，不走 15s 兜底")
+
+    def test_fallback_after_clean_clock(self):
+        """已在播放页读过一轮 dirty=False：点过详情后读不出秒数才 15s 兜底。"""
+        import ad_flow.pages.player as player
+        ad = {"detail_clicked": True, "left": None, "left_dirty": False}
+        slept = []
+        with mock.patch.object(player.time, "sleep", lambda s: slept.append(s)), \
+                mock.patch.object(player.collect, "nodes", lambda: []):
+            res = player.act({"items": [H.Item("说点什么", (170, 640))], "nodes": []}, ad)
+        self.assertEqual(res, "next")
+        self.assertEqual(slept, [player.SEC_FALLBACK], "dirty=False 才走 15s 兜底")
+        self.assertTrue(ad["left_dirty"])
 
     def test_coin_amount_is_not_seconds(self):
         """「已成功领取260金币」里的 260 是金币数，当秒数会白等 4 分钟。"""
@@ -270,6 +296,8 @@ class RegistryTest(unittest.TestCase):
         order = registry.ORDER
         self.assertLess(order.index("promo"), order.index("center"), "开屏要压住中心")
         self.assertLess(order.index("goods"), order.index("landing"), "商品页比落地页证据硬")
+        self.assertLess(order.index("live"), order.index("goods"),
+                        "直播间挂了商品卡，goods 先接就会在直播间里乱点")
         self.assertLess(order.index("chat"), order.index("form"), "会话页不能落到表单页")
         self.assertEqual(order[-1], "unknown", "兜底必须排最后")
 
@@ -297,6 +325,32 @@ class MainEntryTest(unittest.TestCase):
 
     def test_finished_means_done(self):
         self.assertEqual(self._run("finished", ok=True), "done")
+
+    def test_no_next_means_recover(self):
+        """倒计时走完但没换到下一条：必须走清后台，不能当正常轮次。"""
+        self.assertEqual(self._run("no_next"), "no_next")
+
+
+class NextFlowTest(unittest.TestCase):
+    """换条成功的唯一判据：新的、还在倒计时的胶囊。
+
+    旧实现只要点了按钮 / 看到了浮层就当换条成功，于是"没换条也进下一轮"。
+    """
+
+    def test_new_capsule_requires_pending_and_different(self):
+        import ad_flow.next_flow as nf
+        settled = [H.Item("已成功领取219金币", (113, 79))]
+        self.assertFalse(nf._new_capsule(settled, "已成功领取219金币"),
+                         "「已成功领取」是旧那条的结算态，不是新广告")
+        fresh = [H.Item("20s后可领取219金币", (113, 79))]
+        self.assertTrue(nf._new_capsule(fresh, "已成功领取219金币"))
+        self.assertTrue(nf._new_capsule(fresh, ""), "换条前没胶囊时只要在倒计时就算新")
+        self.assertFalse(nf._new_capsule(fresh, "20s后可领取219金币"),
+                         "文案一模一样 = 还是同一颗胶囊，没换")
+
+    def test_new_capsule_rejects_empty_frame(self):
+        import ad_flow.next_flow as nf
+        self.assertFalse(nf._new_capsule([], ""), "空帧不能当换条成功")
 
 
 if __name__ == "__main__":

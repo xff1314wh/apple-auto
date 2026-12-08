@@ -15,7 +15,8 @@ engine 只做四件事，别的一律不管：
 """
 import time
 
-from ad_flow import actions, collect, log, pops, recover, registry
+from ad_flow import actions, collect, log, next_flow, pops, recover, registry
+from ad_page import _countdown_done
 
 AD_BUDGET = 240          # 一条广告的总时间预算（秒）
 CONSULT_BUDGET = 30      # 咨询段允许花的秒数，供页面自查
@@ -27,6 +28,9 @@ MAX_BACKGROUND = 3       # 同一条广告里切后台的次数上限
 
 VALID = ("next", "advanced", "done", "fail")
 
+RENDER_WAIT = 1.2     # 点完会跳页的动作之后，等页面渲染再采帧
+PAGE_WAIT = 0.5       # 每步认页之前先等一点，页面没渲染出来抓帧判了也是错
+
 
 def new_ad(round_no):
     """一条广告的账本。只有动作真的成功了才置位，失败只增 tries。"""
@@ -36,6 +40,7 @@ def new_ad(round_no):
         "consult_done": False,     # 咨询话术确实发出去了
         "form_done": False,        # 表单确实提交了
         "countdown_zero": False,   # 播放页倒计时确实归零
+        "detail_clicked": False,   # 播放页的详情入口已经点过了（只点一次）
         "left": None,              # 胶囊上读到的剩余秒数（只有播放页才可信）
         "left_dirty": True,        # 切过后台，秒数作废，下次到播放页重读
         "goods_seen": set(),       # 点过的商品栏，防止重复点同一栏
@@ -48,13 +53,20 @@ def new_ad(round_no):
         "errors": [],
         "background": 0,           # 切后台次数
         "src_budget": 2,           # 还能拉几次 source
+        "dirty": True,             # 页面在加载：下一帧先等渲染再采
     }
 
 
 def _cycle(ad):
-    """A→B→A→B 这种横跳：每次都没失败，但一直在原地转。"""
+    """A→B→A→B 这种横跳：每次都没失败，但一直在原地转。
+
+    必须是 ABAB 四步交替。同一页连着出现（player,player,player,player）不是横跳，
+    那是正常的等倒计时，早先漏了 r[-1] != r[-2] 这一条，播放页每两帧就被判成横跳。
+    """
     r = ad["route"]
-    if len(r) < 4 or r[-1] != r[-3] or r[-2] != r[-4]:
+    if len(r) < 4:
+        return None
+    if r[-1] == r[-2] or r[-1] != r[-3] or r[-2] != r[-4]:
         return None
     return "cycle:%s>%s" % (r[-2], r[-1])
 
@@ -69,9 +81,36 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
     deadline = time.time() + budget
     log.start_round(round_no)
 
-    # 领任务前必须在任务中心；不在就先退回去（这是唯一一次主动回退）
-    if not recover.recover("center", bundle=bundle):
-        return {"ok": False, "reason": "no_center", "ad": ad}
+    # 起点有两种：
+    #   已在广告播放页               → 直接接管（上一条结束时点了「领取奖励」，人已经到下一条）
+    #   其他                         → 回任务中心领新任务
+    # 浮层上没有 ×，只能点「领取奖励」；硬要回中心会在浮层上反复空点（实测 8 次层数用尽）。
+    start = collect.frame()
+    kind = pops.dismiss(start["items"], start["nodes"])
+    if kind == "next_ad":
+        # 起点是结算浮层 = 上一条的「领取奖励」还没点，点掉就进了新广告。
+        # 这里必须走 next_flow 验一次新胶囊：旧账本里的 countdown_zero /
+        # detail_clicked / capsule_taps 全是上一条的值，拿去跑新广告会在第一次
+        # done 就收工，等于新广告根本没看（真机踩过）。
+        # 验通过就结束本轮，main 下一轮用干净账本从"已在播放页"接管。
+        ok, why = next_flow.to_next(bundle=bundle)
+        log.log("起点是结算浮层，已接下一条（%s）" % ("已确认" if ok else why),
+                page="engine", act="enter", tag="OK" if ok else "WARN")
+        return {"ok": ok, "reason": "finished" if ok else "no_next", "ad": ad}
+    # 新广告刚接上时页面还在渲染：胶囊、底部广告条都还没出来。这时候判不出播放页
+    # 就去回退，等于把还没渲染完的播放页当"别的页"往外退（回退第一条手段点 78,71，
+    # 正好落在左上角那颗胶囊上，看着像"重复点胶囊"）。所以先等一轮再判。
+    for i in range(2):
+        if registry.match(start, ad).NAME == "player":
+            break
+        log.log("起点判不出播放页，等渲染后重判 %d/2" % (i + 1))
+        pops.dismiss(start["items"], start["nodes"] or None)   # 浮层压着也会判不出
+        actions.sleep(RENDER_WAIT)
+        start = collect.frame()
+    if registry.match(start, ad).NAME != "player":
+        if not recover.recover("center", bundle=bundle):
+            log.log("回不到任务中心，本条跳过")
+            return {"ok": False, "reason": "no_center", "ad": ad}
 
     for step in range(MAX_STEPS):
         left = int(max(0, deadline - time.time()))
@@ -96,21 +135,41 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 ad["errors"].append("background x%d" % ad["background"])
                 return {"ok": False, "reason": "background", "ad": ad}
             actions.sleep(0.3)
+            ad["dirty"] = True
             continue
 
+        # 上一步发生过跳转 / 弹窗 / 切后台：页面还在加载，先等一轮渲染再采帧；
+        # 稳态循环（next）才用短等，不白白堆时间。
+        if ad.get("dirty"):
+            actions.sleep(RENDER_WAIT)
+            ad["dirty"] = False
+        else:
+            actions.sleep(PAGE_WAIT)
         frame = collect.frame()
         if not frame["items"] and not frame["nodes"]:
             log.log("空帧（黑屏/正在切换），重采", page="engine", act="frame", tag="WARN")
             actions.sleep(0.3)
+            ad["dirty"] = True
             continue
 
         # ② 弹窗先清掉，清完重新采一帧再判页面，避免拿被遮挡的坐标去点
-        if pops.dismiss(frame["items"], frame["nodes"]):
+        kind = pops.dismiss(frame["items"], frame["nodes"])
+        if kind:
+            if kind == "next_ad":
+                # 点了「领取奖励」= 已经接上下一条广告，人现在就在它的播放页上。
+                # 本轮到此为止，下一轮 run_ad 开头会直接接管，不再回任务中心。
+                ad["next_taken"] = True
+                log.log("已接下一条广告")
+                return {"ok": True, "reason": "finished", "ad": ad}
+            # 点完弹窗页面往往在跳转：立刻采帧会读到半渲染画面，判错页后
+            # 就会走回退，回退里再点一次胶囊 ×（真机踩过"点了两次胶囊"）。
+            actions.sleep(RENDER_WAIT)
+            ad["dirty"] = True
             continue
 
         page = registry.match(frame, ad)
         ad["route"].append(page.NAME)
-        log.log("命中页面 %s" % page.NAME, page=page.NAME, act="match")
+        log.log(registry.label(page.NAME))
 
         key = _cycle(ad)
         if key:
@@ -127,6 +186,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
 
         # ③ 记账 + 分支
         if res == "advanced":
+            ad["dirty"] = True
             continue
 
         if res == "next":
@@ -140,10 +200,17 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
             if page.NAME == "player":
                 ad["countdown_zero"] = True
             if ad["countdown_zero"]:
-                log.log("倒计时归零，本条广告结束", page="engine", act="finished", tag="OK")
-                recover.recover("center", bundle=bundle)
+                # 倒计时归零只说明"这条看完了"，不等于"换到下一条了"。
+                # 旧实现拿前者当后者，日志里出现"没换条却进下一轮"就是这么来的。
+                # 换条只走 next_flow 的两个出口，并验到新胶囊才算数。
+                ok, why = next_flow.to_next(bundle=bundle)
+                if not ok:
+                    log.log("倒计时归零但换条失败（%s），交 main 清后台" % why,
+                            page="engine", act="next", tag="ERR")
+                    return {"ok": False, "reason": "no_next", "ad": ad}
+                log.log("本条广告结束，已换到下一条", page="engine", act="next", tag="OK")
                 return {"ok": True, "reason": "finished", "ad": ad}
-            log.log("%s 的业务做完，倒计时没走完 → 回播放页" % page.NAME,
+            log.log("%s 的事做完了，倒计时还没走完，回播放页" % registry.label(page.NAME),
                     page="engine", act="done")
             if not recover.recover("player", bundle=bundle):
                 return {"ok": False, "reason": "no_player", "ad": ad}
@@ -152,7 +219,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         if res == "fail":
             ad["tries"][page.NAME] = ad["tries"].get(page.NAME, 0) + 1
             n = ad["tries"][page.NAME]
-            log.log("%s 第 %d 次搞不定" % (page.NAME, n), page="engine", act="fail", tag="WARN")
+            log.log("%s 第 %d 次搞不定" % (registry.label(page.NAME), n))
             if n >= 2:
                 ad["errors"].append("%s x%d" % (page.NAME, n))
                 if not recover.recover("player", bundle=bundle):
@@ -166,6 +233,29 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         ad["errors"].append("bad_return:%r" % (res,))
         return {"ok": False, "reason": "bad_return", "ad": ad}
 
-    log.log("步数用尽（%d 步）" % MAX_STEPS, page="engine", act="steps", tag="WARN")
+    # 步数用尽是防死循环的兜底，不等于广告卡死：先认一眼当前帧。
+    # 已在播放页 / 结算态就走正常收尾，不清后台重拉；真在退不掉的页面才退中心。
+    log.log("步数用尽（%d 步），先核对当前页面" % MAX_STEPS,
+            page="engine", act="steps", tag="WARN")
+    frame = collect.frame()
+    kind = pops.dismiss(frame["items"], frame["nodes"])
+    if kind == "next_ad":
+        ok, why = next_flow.to_next(bundle=bundle)
+        log.log("结算浮层已接下一条（%s）" % ("已确认" if ok else why),
+                page="engine", act="submit", tag="OK" if ok else "WARN")
+        return {"ok": ok, "reason": "finished" if ok else "no_next", "ad": ad}
+
+    page = registry.match(frame, ad)
+    if page.NAME == "player":
+        if ad["countdown_zero"] or _countdown_done(frame["items"]):
+            ok, why = next_flow.to_next(bundle=bundle)
+            log.log("已在播放页且倒计时走完，换条%s" % ("已确认" if ok else "失败：" + why),
+                    page="engine", act="done", tag="OK" if ok else "ERR")
+            return {"ok": ok, "reason": "finished" if ok else "no_next", "ad": ad}
+        log.log("步数用尽但人在播放页等倒计时，退回播放页继续，不清后台",
+                page="engine", act="steps", tag="WARN")
+        recover.recover("player", bundle=bundle)
+        return {"ok": True, "reason": "player_left", "ad": ad}
+
     recover.recover("center", bundle=bundle)
     return {"ok": ad["countdown_zero"], "reason": "steps", "ad": ad}

@@ -22,11 +22,35 @@ _ALLOW_OK = ("使用App时允许", "使用App期间允许", "使用期间允许"
              "允许一次", "允许使用", "允许", "同意", "好", "确定", "Allow", "OK")
 
 RESUME_WORDS = ("继续观看", "继续播放", "点击继续")
+# 「再看21秒可得352金币」：提示里的秒数就是还差多少，读完就等这么多再点。
+# 读不到秒数（OCR 挡住）按 15 秒兜底。
+RESUME_SEC = re.compile(r"再看\s*(\d{1,3})\s*秒")
+RESUME_FALLBACK = 15
 
 RULES = (
     # 挽留层优先级最高：倒计时没走完点胶囊 × 会弹「再看N秒」，
     # 这是竞态异常，漏掉就会被后面规则点成关闭，整条广告作废。
     {"kind": "resume", "any": RESUME_WORDS, "buttons": RESUME_WORDS, "act": "text"},
+    # 「再看1个·最高领3000金币」：这不是拦路的弹窗，是下一条广告的入口。
+    # 点「领取奖励 / 再看1个」接上广告链；点右侧 × 会直接掉回任务中心，链就断了
+    # （旧实现踩过：按 coin 规则点掉 ×，整条广告作废）。
+    # 触发只认浮层的标题写法；「领取奖励」单独出现不能当触发词——直播间红包层、
+    # 底部金币条、任务列表里到处都有这四个字，误点会把主播资料卡弹出来（真机踩过）。
+    {"kind": "next_ad", "any": ("再看1个", "再看一个", "再领一次", "再看一段"),
+     "buttons": ("再看1个", "再看一个", "再领一次", "领取奖励"),
+     "act": "main", "y_range": (300, 820)},
+    # 切下一条时偶尔弹的任务页：标题写「点击并体验15秒 额外得300金币」，
+    # 底下就一个「领取额外金币」。点它就去别的 App 体验，回来接着走。
+    # 触发只认这个专属按钮：不能拿「点击并体验」判，那是美团广告底条的固定文案，
+    # 每条美团广告播放页底部都有，会把正常播放页判成任务页（真机踩过）。
+    {"kind": "extra_reward", "any": ("领取额外金币",),
+     "buttons": ("领取额外金币",), "act": "text"},
+    # 系统跳转确认：「"快手极速版"想要打开"千问"」→ 取消 / 打开。
+    # 「点击并浏览N秒额外得金币」这类任务必须点「打开」跳过去待够时间，
+    # 点取消就停在原地，这条奖励拿不到。
+    # 只认「打开」二字：正文里「想要打开XX」也含这两个字，但按最短匹配会选到
+    # 按钮那一条；「取消」不含「打开」，不会被误选。
+    {"kind": "open_app", "any": ("想要打开", "想打开"), "act": "open_app"},
     # 系统定位弹窗挡整页，必须点允许；「不允许」里也含「允许」，靠 _is_allow 先排否定
     {"kind": "location", "all": ("位置",),
      "any": ("想使用", "想访问", "获取你的位置", "获取您的位置", "允许访问位置"),
@@ -35,17 +59,37 @@ RULES = (
                                "想推送通知", "发送通知"),
      "act": "allow", "fallback": coords.get("sys_allow_location")},
     {"kind": "paste", "any": ("允许粘贴", "粘贴自"), "act": "allow"},
-    {"kind": "quit", "any": ("确定退出", "退出直播", "确定要退出"),
-     "buttons": ("确定", "退出"), "act": "text"},
+    # 直播间的挽留层：「忍痛离开 / 仍然离开 / 确定退出」都不是每次都出现，
+    # 所以放在这里当异常兜底，页面自己不管
+    {"kind": "quit", "any": ("确定要退出", "确认退出", "忍痛离开", "仍然离开"),
+     "buttons": ("忍痛离开", "仍然离开", "确定退出", "确认退出", "确定", "退出"), "act": "text"},
     {"kind": "leave", "any": ("忍痛离开", "确定放弃", "仍然离开", "确定离开"),
      "buttons": ("忍痛离开", "确定放弃", "仍然离开", "确定离开"), "act": "text"},
-    {"kind": "privacy", "any": ("我已阅读并同意", "阅读并同意", "同意并继续"),
-     "buttons": ("同意并继续", "同意", "我知道了"), "act": "text"},
+    # 协议弹窗只认「同意并继续」这类按钮；协议行文字（我已阅读…）归表单自己勾，
+    # 「请先阅读并同意协议」是提交被拦的提示气泡，绝不能当按钮点（真机踩过连点 5 次）。
+    {"kind": "privacy", "any": ("同意并继续", "同意并接受", "同意并同意"),
+     "buttons": ("同意并继续", "同意并接受", "同意", "我知道了"), "act": "text"},
+    # 直播间「主播新人券」红包浮层：模态层，压住整个直播间，没有文字关闭按钮，
+    # 关闭 × 只在浮层底部中央（截图实测：浮层 78~336pt 宽，× 在 (208,603)）。
+    # 触发认浮层标题 / 最后一行承诺，不认「领」「立即领取」——直播间底部任务条
+    # 到处是这些字，点了会领券 + 自动关注，等于替用户做业务动作（真机踩过）。
+    # 锚点用「领取后自动关注」：它就是浮层最后一行，× 在它正下方约 40pt，
+    # 浮层文案行数一变，死坐标 y=606 就点空了，所以优先按锚点算。
+    {"kind": "live_promo",
+     "any": ("主播新人券", "新人专享券", "领取后自动关注"),
+     "act": "anchor_below",
+     "anchor": ("领取后自动关注", "领取后自动"),
+     "offset": 40,
+     "fallbacks": ("live_promo_close", "live_promo_close_alt")},
     {"kind": "welfare", "any": ("被福利砸中", "被好运砸中", "试听课程机会", "恭喜您！被福利"),
      "buttons": ("查看详情", "立即领取", "免费领取", "立即咨询", "立即预约", "马上领取"),
      "act": "main"},
     {"kind": "coin", "any": ("瓜分金币", "开心收下", "恭喜获得", "金币已到账"),
      "buttons": ("开心收下", "知道了", "立即领取"), "act": "text"},
+    # 活动邀请浮层（瓜分百亿金币 / 奖池）：不是到账奖励，右上角 × 关掉，
+    # 不点「立即参与」，点了会跳进活动 H5 跑偏。
+    {"kind": "activity", "any": ("瓜分百亿金币", "百亿金币奖池", "瓜分大额金币"),
+     "act": "coord", "point": coords.get("activity_popup_close")},
     {"kind": "rate", "any": ("给我们评分", "请为快手评分", "喜欢快手吗", "前往 App Store 评分"),
      "buttons": ("以后再说", "暂不", "关闭"), "act": "text"},
     # 整改前后出现的两类坐标型弹窗：文案固定、按钮位置固定，没有可靠文字按钮
@@ -86,9 +130,40 @@ def _rule_match(rule, items, nodes):
     return any(k in blob for k in rule.get("any", ()))
 
 
+_OPEN_BTNS = ("打开", "Open", "继续", "允许")
+
+
 def _button_of(rule, items):
     """按规则选按钮，返回 (x, y, 文案, 来源)；找不到 None。"""
     act = rule["act"]
+    if act == "open_app":
+        # 系统确认框「A 想要打开 B」：按钮就排在标题正下方，「取消」在左、「打开」在右。
+        # 这一帧 OCR 本来就带坐标，直接按位置取，不再截一次图。
+        anchor = next((i for i in items
+                       if any(k in (i.text or "") for k in rule["any"])), None)
+        ay = anchor.center[1] if anchor is not None else 0
+        cands = [i for i in items
+                 if (i.text or "").strip() in _OPEN_BTNS and i.center[1] > ay]
+        if cands:
+            it = max(cands, key=lambda i: i.center[0])      # 「打开」在右侧
+            return int(it.center[0]), int(it.center[1]), it.text, "ocr"
+        return None
+    if act == "anchor_below":
+        # 以浮层最后一行文字为锚点，× 在它正下方 offset 点。
+        # x 取锚点自己的 x（「领取后自动关注」居中，× 也在浮层水平中心），
+        # 这样浮层换文案、换高度都不用重新量坐标。
+        anchor = next((i for i in items
+                       if any(k in (i.text or "") for k in rule.get("anchor", ()))), None)
+        if anchor is not None:
+            return (int(anchor.center[0]), int(anchor.center[1] + rule["offset"]),
+                    "锚点下方", "ocr")
+        for name in rule.get("fallbacks", ()):
+            try:
+                x, y = coords.get(name)
+            except KeyError:
+                continue
+            return x, y, "固定坐标", "coord"
+        return None
     if act == "coord":
         x, y = rule["point"]
         return x, y, "固定坐标", "coord"
@@ -102,9 +177,10 @@ def _button_of(rule, items):
             return x, y, "允许", "coord"
         return None
     if act == "main":
+        lo, hi = rule.get("y_range", (380, 760))
         cands = [i for i in items
                  if any(k in (i.text or "") for k in rule["buttons"])
-                 and 380 <= i.center[1] <= 760]
+                 and lo <= i.center[1] <= hi]
         if not cands:
             return None
         it = max(cands, key=lambda i: i.center[1])          # 主按钮在弹窗底部
@@ -118,11 +194,17 @@ def _button_of(rule, items):
     return None
 
 
-def detect(items, nodes=None):
-    """这一帧有没有要处理的弹窗；有返回 {"kind","x","y","label","via"}。"""
+def detect(items, nodes=None, skip=()):
+    """这一帧有没有要处理的弹窗；有返回 {"kind","x","y","label","via"}。
+
+    :param skip: 这次不处理的 kind。退页面时传 ("next_ad",)，否则点「领取奖励」
+                 等于一边往外退一边接新广告，越退越深（真机踩过）。
+    """
     if not items and not nodes:
         return None
     for rule in RULES:
+        if rule["kind"] in skip:
+            continue
         if not _rule_match(rule, items, nodes):
             continue
         got = _button_of(rule, items)
@@ -133,14 +215,28 @@ def detect(items, nodes=None):
     return None
 
 
-def dismiss(items, nodes=None):
+def dismiss(items, nodes=None, skip=()):
     """认一个弹窗并点掉，返回 kind；没有弹窗返回 None。"""
-    hit = detect(items, nodes)
+    hit = detect(items, nodes, skip=skip)
     if not hit:
         return None
-    log.log("弹窗「%s」→ 点「%s」(%d,%d) via=%s"
-            % (hit["kind"], (hit["label"] or "")[:10], hit["x"], hit["y"], hit["via"]),
-            tag="ACT")
+    if hit["kind"] == "resume":
+        # 「再看N秒可得X金币」：先点「继续观看」把挽留层关掉，再等 N 秒让倒计时走完，
+        # 下一帧 player 再去点胶囊 ×。顺序反过来：先等后点会一直被浮层压着。
+        m = RESUME_SEC.search(_text_of(items))
+        wait = int(m.group(1)) if m else RESUME_FALLBACK
+        wait = max(1, min(wait, 40))
+        log.log("「再看%d秒」：先点「继续观看」，再等 %d 秒" % (wait, wait),
+                page="pop", act="resume_wait")
+        actions.tap(hit["x"], hit["y"])
+        actions.sleep(_TAP_GAP)
+        actions.sleep(wait)
+        return hit["kind"]
+    if hit["kind"] == "next_ad":
+        log.log("点「%s」接下一条广告 (%d,%d)" % ((hit["label"] or "")[:8], hit["x"], hit["y"]))
+    else:
+        log.log("弹窗「%s」→ 点「%s」(%d,%d)"
+                % (hit["kind"], (hit["label"] or "")[:10], hit["x"], hit["y"]))
     actions.tap(hit["x"], hit["y"])
     actions.sleep(_TAP_GAP)
     return hit["kind"]
