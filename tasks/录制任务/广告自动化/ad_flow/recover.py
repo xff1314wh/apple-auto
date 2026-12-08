@@ -246,6 +246,8 @@ def recover(target="player", *, max_layers=8, bundle=None,
 
     items = collect.shot_items()
     ok = _reached(target, items)
-    log.log("层数用尽，%s" % ("已到达" if ok else "仍未到达"), page=PAGE, act="end",
-            tag="OK" if ok else "ERR")
+    if ok:
+        log.log("退回成功", tag="OK")
+    else:
+        log.log("试了 %d 次也没退回去，先停手" % max_layers, tag="ERR")
     return ok

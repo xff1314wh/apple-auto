@@ -54,7 +54,7 @@ def act(frame, ad):
         ad["unknown_n"] = 0
         return "advanced"
 
-    log.log("未知页用 < 退不回去（第 %d 次）" % (n + 1), page=PAGE, act="back", tag="WARN")
+    log.log("这个页面认不出来，左上角返回也退不出去")
     if n + 1 >= BROWSE_TIMES + RETURN_TRIES:
         return "fail"
     return "advanced"

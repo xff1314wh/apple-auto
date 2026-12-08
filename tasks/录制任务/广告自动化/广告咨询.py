@@ -165,8 +165,8 @@ def hard_recover(reason=""):
     黑掉的胶囊全部重置，然后接着做下一条。这里强制 CLEAN_START=True，不受参数影响。
     """
     global CLEAN_START
-    log.log("！！兜底恢复（%s）：清后台重拉 %s" % (reason or "未知", TASK_BUNDLE),
-            page="main", act="recover", tag="ERR")
+    log.log("兜底重拉：清掉后台，重新打开快手（%s）" % (reason or "原因不明"),
+            tag="ERR")
     saved = CLEAN_START
     CLEAN_START = True
     try:
@@ -185,7 +185,7 @@ def run_ad(round_no):
 
     :return: "done" 本条处理完；"timeout" 跑满预算或卡死，main 会清后台重拉
     """
-    log.log("--- 第 %d 轮开始 ---" % round_no, page="main", act="round")
+    log.banner("========== 第 %d 轮开始 ==========" % round_no)
     ensure_unlocked()
     actions.set_target(TASK_BUNDLE)
     if not actions.guard(force=True):
@@ -197,12 +197,11 @@ def run_ad(round_no):
 
     r = engine.run_ad(TASK_BUNDLE, round_no)
     ad = r.get("ad") or {}
-    log.log("第 %d 轮结束：ok=%s reason=%s 步数=%d 错误=%d 条"
-            % (round_no, r.get("ok"), r.get("reason"),
-               len(ad.get("route") or []), len(ad.get("errors") or [])),
-            page="main", act="round", tag="OK" if r.get("ok") else "WARN")
+    log.banner("========== 第 %d 轮结束：%s（%d 步）=========="
+               % (round_no, log.plain(r.get("reason")), len(ad.get("route") or [])),
+               tag="OK" if r.get("ok") else "WARN")
     for e in (ad.get("errors") or [])[:5]:
-        log.log("  ! %s" % e, page="main", act="round", tag="ERR")
+        log.log("    · %s" % e, tag="ERR")
     if r.get("reason") == "offline":
         return "offline"
     if r.get("reason") == "no_next":

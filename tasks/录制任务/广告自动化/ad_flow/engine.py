@@ -70,7 +70,7 @@ def _cycle(ad):
         return None
     if r[-1] == r[-2] or r[-1] != r[-3] or r[-2] != r[-4]:
         return None
-    return "cycle:%s>%s" % (r[-2], r[-1])
+    return "在「%s」和「%s」之间来回跳" % (registry.label(r[-2]), registry.label(r[-1]))
 
 
 def run_ad(bundle, round_no=1, budget=AD_BUDGET):
@@ -96,7 +96,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         # done 就收工，等于新广告根本没看（真机踩过）。
         # 验通过就结束本轮，main 下一轮用干净账本从"已在播放页"接管。
         ok, why = next_flow.to_next(bundle=bundle)
-        log.log("起点是结算浮层，已接下一条（%s）" % ("已确认" if ok else why),
+        log.log("起点是结算浮层，已接下一条（%s）" % ("已确认" if ok else log.plain(why)),
                 page="engine", act="enter", tag="OK" if ok else "WARN")
         return {"ok": ok, "reason": "finished" if ok else "no_next", "ad": ad}
     # 新广告刚接上时页面还在渲染：胶囊、底部广告条都还没出来。这时候判不出播放页
@@ -126,15 +126,15 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
             if not actions.bundle():
                 # 取不到前台 = WDA 掉线 / 设备拔线；这不是"切后台"，重试没有意义，
                 # 直接交给 main 去自愈，不要拿预算在这里空转
-                ad["errors"].append("offline")
-                log.log("WDA / 设备掉线，本条广告中止（前台都读不到，做什么都无意义）",
+                ad["errors"].append("和手机断开了")
+                log.log("和手机断开了，这条广告没法做（连当前页面都读不到）",
                         page="engine", act="foreground", tag="ERR")
                 return {"ok": False, "reason": "offline", "ad": ad}
             ad["background"] += 1
             log.log("第 %d 次发现前台不是目标 App，已尝试切回" % ad["background"],
                     page="engine", act="foreground", tag="WARN")
             if ad["background"] >= MAX_BACKGROUND:
-                ad["errors"].append("background x%d" % ad["background"])
+                ad["errors"].append("被切到别的 App %d 次" % ad["background"])
                 return {"ok": False, "reason": "background", "ad": ad}
             actions.sleep(0.3)
             ad["dirty"] = True
@@ -176,7 +176,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         key = _cycle(ad)
         if key:
             ad["tries"][key] = ad["tries"].get(key, 0) + 1
-            log.log("页面来回横跳 %s，第 %d 次" % (key, ad["tries"][key]),
+            log.log("%s，第 %d 次" % (key, ad["tries"][key]),
                     page="engine", act="cycle", tag="WARN")
             if ad["tries"][key] >= 2:
                 ad["errors"].append(key)
@@ -207,7 +207,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 # 换条只走 next_flow 的两个出口，并验到新胶囊才算数。
                 ok, why = next_flow.to_next(bundle=bundle)
                 if not ok:
-                    log.log("倒计时归零但换条失败（%s），交 main 清后台" % why,
+                    log.log("倒计时走完了，但没换到新广告（%s），清后台重来" % log.plain(why),
                             page="engine", act="next", tag="ERR")
                     return {"ok": False, "reason": "no_next", "ad": ad}
                 log.log("本条广告结束，已换到下一条", page="engine", act="next", tag="OK")
@@ -219,25 +219,25 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
             continue
 
         if res == "fail":
-            ad["tries"][page.NAME] = ad["tries"].get(page.NAME, 0) + 1
-            n = ad["tries"][page.NAME]
-            log.log("%s 第 %d 次搞不定" % (registry.label(page.NAME), n))
+            n = ad["tries"].get(page.NAME, 0) + 1
+            ad["tries"][page.NAME] = n
             if page.NAME == "unknown":
-                # 兜底页已经用「只点 <、不点 ×」的方式退过了，engine 不能再拿全套
-                # 手段退一遍 —— 那一步会点 H5 ×，把整条广告关掉（用户明确禁止）。
-                # 退不动就是页面真坏了，交 main 清后台，别在页面上乱点。
-                ad["errors"].append("unknown x%d" % n)
-                log.log("兜底页退不回去，这条认输，交 main 清后台",
-                        page="engine", act="give_up", tag="ERR")
+                # 兜底页已经用「只点 <、不点 ×」的方式退过了，engine 不能再拿
+                # 全套手段退一遍 —— 那一步会点 H5 ×，把整条广告关掉（禁止）。
+                # 一条链路只留一句话：过程（退不出去）由 unknown 自己说，
+                # 这里只说结论 + 交接，不再重复"第 N 次搞不定 / 认输"。
+                ad["errors"].append("卡在认不出的页面")
+                log.log("这条广告卡在一个认不出来的页面上，跳过", tag="ERR")
                 return {"ok": False, "reason": "unknown_stuck", "ad": ad}
+            log.log("%s 这页第 %d 次没搞成" % (registry.label(page.NAME), n))
             if n >= 2:
-                ad["errors"].append("%s x%d" % (page.NAME, n))
+                ad["errors"].append("%s 没能处理" % registry.label(page.NAME))
                 if not recover.recover("player", bundle=bundle):
                     return {"ok": False, "reason": "no_player", "ad": ad}
             continue
 
-        log.log("页面返回了合同外的结果 %r" % (res,), page="engine", act="bad_return", tag="ERR")
-        ad["errors"].append("bad_return:%r" % (res,))
+        log.log("页面给了看不懂的结果：%r" % (res,), tag="ERR")
+        ad["errors"].append("页面给了看不懂的结果")
         return {"ok": False, "reason": "bad_return", "ad": ad}
 
     # 步数用尽是防死循环的兜底，不等于广告卡死：先认一眼当前帧。
@@ -248,7 +248,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
     kind = pops.dismiss(frame["items"], frame["nodes"])
     if kind == "next_ad":
         ok, why = next_flow.to_next(bundle=bundle)
-        log.log("结算浮层已接下一条（%s）" % ("已确认" if ok else why),
+        log.log("结算浮层已接下一条（%s）" % ("已确认" if ok else log.plain(why)),
                 page="engine", act="submit", tag="OK" if ok else "WARN")
         return {"ok": ok, "reason": "finished" if ok else "no_next", "ad": ad}
 
@@ -256,7 +256,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
     if page.NAME == "player":
         if ad["countdown_zero"] or _countdown_done(frame["items"]):
             ok, why = next_flow.to_next(bundle=bundle)
-            log.log("已在播放页且倒计时走完，换条%s" % ("已确认" if ok else "失败：" + why),
+            log.log("倒计时走完，换条%s" % ("成功" if ok else "没成：" + log.plain(why)),
                     page="engine", act="done", tag="OK" if ok else "ERR")
             return {"ok": ok, "reason": "finished" if ok else "no_next", "ad": ad}
         log.log("步数用尽但人在播放页等倒计时，退回播放页继续，不清后台",
