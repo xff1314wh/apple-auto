@@ -161,11 +161,24 @@ def _submit_cta(items, nodes):
         t = (text or "").lower()
         return any(k.lower() in t for k in FORM_SUBMIT_WORDS)
 
+    # 输入区最上面那行提示："请输入手机号 / 请输入验证码"
+    hint_y = None
+    for it in items or []:
+        if "请输入" in (it.text or "") or "输入手机号" in (it.text or ""):
+            if hint_y is None or it.center[1] < hint_y:
+                hint_y = it.center[1]
+
     for it in items or []:
         if not _onscreen(it.center) or bad(it.text) or not good(it.text):
             continue
         wide = _box_width(getattr(it, "box", None)) >= 240
         if it.center[1] >= 560 or wide:
+            return it
+        # 小表单（保险 H5 的「登录」页就是）：OCR 框只框住两个字，宽 70pt，
+        # 按钮 y=530 也没过 560，两条经验阈值全落空，明明有输入框有提交钮
+        # 却判不出表单，整页掉 unknown 空滑。补一条结构证据：
+        # 按钮就在"请输入xx"那行下面 200pt 以内 —— 这就是输入框配提交钮的样子。
+        if hint_y is not None and 0 < it.center[1] - hint_y <= 200:
             return it
     for n in nodes or []:
         if not _node_visible(n) or not _onscreen(n.get("center")):

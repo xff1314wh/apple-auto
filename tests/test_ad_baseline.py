@@ -333,6 +333,25 @@ class MainEntryTest(unittest.TestCase):
         self.assertEqual(self._run("no_next"), "no_next")
 
 
+class SmallFormTest(unittest.TestCase):
+    """按钮 OCR 框只有两个字的宽度，也要认成提交钮。
+
+    真机 21:17 那张保险 H5「登录」页：OCR 框只有 70pt 宽（只框住"登录"两个字），
+    y=530 也没过 560，_submit_cta 的两条经验阈值全落空，明明有输入框有提交钮却判
+    is_lead_form=False，整页掉 unknown 连滑。
+    """
+
+    def test_login_button_small_box_is_form(self):
+        items = [H.Item("手机号", (87, 407)),
+                 H.Item("请输入手机号", (195, 406)),
+                 H.Item("登录", (207, 530))]
+        sub = ad_page._submit_cta(items, [])
+        self.assertIsNotNone(sub, "按钮就在「请输入手机号」下面 124pt，不能判不出")
+        self.assertEqual(sub.text, "登录")
+        self.assertTrue(ad_page.is_lead_form(items, []),
+                        "这种小表单要当成留资表单填，不能掉 unknown 空滑")
+
+
 class PopsExitTest(unittest.TestCase):
     """出口按钮一律 OCR 认，不点死坐标。
 
