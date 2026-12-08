@@ -88,18 +88,36 @@ RULES = (
      "buttons": ("开心收下", "知道了", "立即领取"), "act": "text"},
     # 活动邀请浮层（瓜分百亿金币 / 奖池）：不是到账奖励，右上角 × 关掉，
     # 不点「立即参与」，点了会跳进活动 H5 跑偏。
+    # 出口是图形 ×（不是字），OCR 读不出来，只能点坐标。
+    # 这类浮层没有"关闭/取消"文字按钮，走 OCR 反而会读空、卡死在浮层上。
     {"kind": "activity", "any": ("瓜分百亿金币", "百亿金币奖池", "瓜分大额金币"),
      "act": "coord", "point": coords.get("activity_popup_close")},
     {"kind": "rate", "any": ("给我们评分", "请为快手评分", "喜欢快手吗", "前往 App Store 评分"),
      "buttons": ("以后再说", "暂不", "关闭"), "act": "text"},
-    # 整改前后出现的两类坐标型弹窗：文案固定、按钮位置固定，没有可靠文字按钮
-    {"kind": "city_switch", "any": ("是否切换",), "act": "coord",
-     "point": coords.get("center_city_cancel")},
-    {"kind": "detail_leave", "any": ("确定放弃", "学习机会吗", "查看课程详情"),
-     "act": "coord", "point": coords.get("h5_detail_close")},
+    # 「是否切换城市」：出口是「取消」，照 OCR 认
+    {"kind": "city_switch", "any": ("是否切换",), "act": "exit",
+     "fallback": coords.get("center_city_cancel")},
+    # 详情页挽留层（"就这样放弃这个学习机会吗"）：出口同样是 OCR 认。
+    # 触发词收紧成「学习机会吗」：「查看课程详情」是普通入口文案，课程卡、
+    # 商品页、广告底条到处都有，拿它当"挽留弹窗"的触发词等于每页都去点 ×，
+    # 一点就是关掉整个 H5（原来这条就是这么干的，还配了一个死坐标）。
+    # 「确定放弃」本身归上面的 leave 规则，这里不重复管。
+    {"kind": "detail_leave", "any": ("学习机会吗",), "act": "exit",
+     "fallback": coords.get("h5_detail_close")},
 )
 
 _TAP_GAP = 0.5
+
+# 出口按钮：一律靠 OCR 认，不点死坐标。同一串坐标换个页面就是别的按钮，
+# 页面上只要出现「查看课程详情」这句话就去点死坐标，点空算轻的，点到别的按钮
+# 就是白跑一步（用户口径：出口全部 OCR 识别）。
+# 只收文字按钮。图形 × 不算 —— OCR 读不出图形，硬认只会读空或读错。
+_EXIT_MARKS = ("×", "✕", "✖")
+_EXIT_WORDS = _EXIT_MARKS + ("关闭", "取消", "返回", "我知道了", "知道了",
+                             "跳过", "暂不", "以后再说", "稍后再看", "收起",
+                             "close", "Close", "cancel", "Cancel", "dismiss")
+# 这些是"放弃这条广告"的认输键，归 leave / quit 规则管，出口规则绝不碰
+_EXIT_DENY = ("确定放弃", "忍痛离开", "仍然离开", "确定离开")
 
 
 def _is_allow(text):
@@ -163,6 +181,46 @@ def _button_of(rule, items):
             except KeyError:
                 continue
             return x, y, "固定坐标", "coord"
+        return None
+    if act == "exit":
+        # 出口 = 关闭那一类按钮。按文案挑，按「像不像叉 / 在不在右上」打分，
+        # 死坐标只做 OCR 一个都认不出时的兜底（浮层的 × 只有十几像素，OCR 常读空，
+        # 完全不留兜底就会被一个关不掉的活动浮层卡住整条广告）。
+        cands = []
+        for it in items or []:
+            t = (it.text or "").strip()
+            if not t or len(t) > 8:
+                continue
+            if any(w in t for w in _EXIT_DENY):
+                continue
+            if not any(w in t for w in _EXIT_WORDS):
+                continue
+            x, y = it.center
+            if y < 100 or y > 860:
+                continue
+            score = 40
+            if t in _EXIT_MARKS:
+                score = 100
+            elif "关闭" in t:
+                score = 80
+            elif "取消" in t:
+                score = 70
+            elif "返回" in t:
+                score = 50
+            if x >= 240 and y <= 420:      # 右上角那颗默认是 ×
+                score += 15
+            cands.append((score, it))
+        if cands:
+            it = max(cands, key=lambda p: p[0])[1]
+            return int(it.center[0]), int(it.center[1]), it.text, "ocr"
+        fb = rule.get("fallback")
+        if fb:
+            if isinstance(fb, str):
+                try:
+                    fb = coords.get(fb)
+                except KeyError:
+                    return None
+            return int(fb[0]), int(fb[1]), "固定坐标", "coord"
         return None
     if act == "coord":
         x, y = rule["point"]

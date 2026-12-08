@@ -333,6 +333,46 @@ class MainEntryTest(unittest.TestCase):
         self.assertEqual(self._run("no_next"), "no_next")
 
 
+class PopsExitTest(unittest.TestCase):
+    """出口按钮一律 OCR 认，不点死坐标。
+
+    起因：detail_leave 那条规则只要看到「查看课程详情」就去点一个写死的坐标，
+    而那五个字是普通入口文案（课程卡、商品页、广告底条到处都有）。同一串坐标
+    换个页面就是别的按钮，所以 outlet 全部改成按文案挑。
+    """
+
+    def test_activity_popup_uses_fixed_coord(self):
+        import ad_flow.pops as pops
+        # 这个浮层的出口是图形 ×，不是字，OCR 读不出来 —— 只能点坐标。
+        # 哪怕旁边真读到一颗 ×，也不切去点它（那种点法在真机上就是点空）。
+        for items in ([H.Item("瓜分百亿金币", (207, 400))],
+                      [H.Item("瓜分百亿金币", (207, 400)), H.Item("×", (352, 300))]):
+            got = pops.detect(items, [])
+            self.assertEqual(got["kind"], "activity")
+            self.assertEqual(got["via"], "coord", "图形 × 的浮层只能点固定坐标")
+
+    def test_city_switch_picks_cancel_not_switch(self):
+        import ad_flow.pops as pops
+        items = [H.Item("是否切换", (207, 380)), H.Item("取消", (110, 520)),
+                 H.Item("切换", (300, 520))]
+        got = pops.detect(items, [])
+        self.assertEqual(got["kind"], "city_switch")
+        self.assertEqual(got["label"], "取消", "出口是取消，不能点「切换」")
+
+    def test_course_detail_text_is_not_a_popup(self):
+        import ad_flow.pops as pops
+        self.assertIsNone(pops.detect([H.Item("查看课程详情", (207, 700))], []),
+                          "普通入口文案不能当挽留弹窗")
+
+    def test_learning_offer_layer_exits_by_ocr(self):
+        import ad_flow.pops as pops
+        items = [H.Item("就这样放弃这个学习机会吗", (207, 380)),
+                 H.Item("×", (352, 300))]
+        got = pops.detect(items, [])
+        self.assertEqual(got["kind"], "detail_leave")
+        self.assertEqual(got["via"], "ocr")
+
+
 class RecoverGiveUpTest(unittest.TestCase):
     """「确定放弃」是认输键，不是返回手段。
 
