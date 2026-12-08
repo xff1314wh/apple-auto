@@ -333,6 +333,29 @@ class MainEntryTest(unittest.TestCase):
         self.assertEqual(self._run("no_next"), "no_next")
 
 
+class PlayerCountdownTest(unittest.TestCase):
+    """倒计时期间自己 2 秒一读，读数冻住就结算，不能原地转圈。
+
+    真机日志：R10 S4~S8 每步都「胶囊还剩 19s，等它走完再点」，一圈 20 秒，
+    从剩 201s 转到剩 113s，全是空转。根因是 act 拿 match 那一刻存的旧 source
+    快照读秒（frame() 默认不拉 nodes，读到的永远是同一个数），而且一睡就是
+    sec 秒，睡期间既不认挽留层也不认胶囊失效。
+    """
+
+    def test_frozen_seconds_settles_instead_of_looping(self):
+        import ad_flow.pages.player as P
+        from unittest import mock
+        ad = {"capsule_taps": 0, "capsule_last": "", "countdown_zero": False}
+        items = [H.Item("19s后可领取765金币", (150, 60))]
+        with mock.patch.object(P.collect, "shot_items", return_value=items), \
+                mock.patch.object(P, "_seconds", return_value=19), \
+                mock.patch.object(P.actions, "tap"), \
+                mock.patch.object(P.time, "sleep"):
+            res = P._wait_countdown(ad, 19)
+        self.assertIn(res, ("advanced", "done"), "读数不动就该去点 ×，不能继续等")
+        self.assertTrue(ad["countdown_zero"], "按播完处置要把归零标记置上")
+
+
 class SmallFormTest(unittest.TestCase):
     """按钮 OCR 框只有两个字的宽度，也要认成提交钮。
 

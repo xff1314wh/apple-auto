@@ -21,6 +21,8 @@ NEXT = ["再看1个", "领取奖励", "去领取", "再领一次"]
 RESUME = ("继续观看", "继续播放", "点击继续")
 WAIT = 1.0           # 每圈等多久再看一眼；太小浪费帧，太大拖时间
 SEC_FALLBACK = 15    # 胶囊秒数读不出来时兜底等多少秒
+POLL = 2.0           # 倒计时期间每隔多久自己 OCR 一眼胶囊（用户口径：一直 2s 去 OCR）
+MAX_WAIT = 45        # 单次倒计时最多自己看多久，超了就不再干等
 RENDER_WAIT = 2.0    # 点完入口/页面跳转后，等落地页渲染完再认页（半渲染帧会被判 unknown）
 
 # 底部广告条的详情入口。任务要求：播放页的广告条都要点进去看，不是等倒计时结束才点。
@@ -35,6 +37,7 @@ DETAIL_Y = 500       # 只认屏幕下半部分的广告条；顶部胶囊一带
 
 
 _SEC = re.compile(r"(\d{1,3})\s*(?:s|秒)")
+_MORE_RE = re.compile(r"(?:再看|继续观看|继续浏览|观看)\s*(\d{1,2})\s*(?:s|秒)")
 
 
 def _seconds(items):
@@ -122,15 +125,20 @@ def act(frame, ad):
             return "advanced"
 
     # ② 读胶囊上的剩余秒数。显示多少就等多少，等完再点胶囊 ×。
-    #    读不到秒数（胶囊被广告大字挡住）就按兜底 15 秒等一次，不逐秒轮询。
-    nodes = frame.get("nodes") or ad.get("_src_nodes") or collect.nodes()
-    node_cap = _capsule_from_nodes(nodes)
-    sec = None
-    if node_cap is not None:
-        m = _SEC.search(node_cap["text"] or "")
-        sec = int(m.group(1)) if m else None
+    #    秒数只信 OCR —— OCR 每帧都是当场拍的。source 快照不能拿来读秒：
+    #    ad["_src_nodes"] 是 match 那一刻存下的旧快照（frame() 默认 need_nodes=False，
+    #    每步的 nodes 是空列表，所以这里一直取到那份旧的），里面的胶囊文字停在
+    #    采帧那一秒，读出来永远同一个数。真机踩过：卡在「19s」不动，等完 19 秒再读
+    #    还是 19，一圈 20 秒，转到预算烧光还在打「等它走完再点」。
+    sec = _seconds(frame["items"])
+    node_cap = None
     if sec is None:
-        sec = _seconds(frame["items"])
+        # OCR 被广告大字挡住、读不到时才拉 source 精细判
+        nodes = frame.get("nodes") or collect.nodes()
+        node_cap = _capsule_from_nodes(nodes)
+        if node_cap is not None:
+            m = _SEC.search(node_cap["text"] or "")
+            sec = int(m.group(1)) if m else None
 
     if sec is None:
         done = _countdown_done(frame["items"])
@@ -178,34 +186,92 @@ def act(frame, ad):
     ad["left_dirty"] = False
 
     if sec <= 1:
-        ad["countdown_zero"] = True
-        cap = _capsule_item(frame["items"])
-        same = cap is not None and ad.get("capsule_last") == (cap.text or "")
-        n = ad.get("capsule_taps", 0)
-        if same and n >= 1:
-            log.log("同一颗胶囊刚点过，交给换条状态机")
-            time.sleep(1.0)
-            return "done"
-        pos = _capsule_x(frame["items"])
-        if pos is not None and n < 2:
-            ad["capsule_taps"] = n + 1
-            if cap is not None:
-                ad["capsule_last"] = cap.text or ""
-            actions.tap(*pos)
-            log.log("倒计时到 0，点胶囊 × 接下一条")
-            time.sleep(0.8)
-            return "advanced"
+        return _settle(ad, frame["items"])
 
-        btn = hit(frame["items"], NEXT)
-        if btn is not None:
-            actions.tap(*btn.center)
-            log.log("点「%s」接下一段" % (btn.text or "")[:8])
-            time.sleep(0.4)
-            return "advanced"
+    return _wait_countdown(ad, sec)
 
-        log.log("倒计时归零，没东西可点，交给引擎收尾")
+
+def _more_seconds(items):
+    """挽留层要求再等多少秒：「再看 15 秒可得 300 金币」「继续观看 8s」。"""
+    for it in items or []:
+        m = _MORE_RE.search(it.text or "")
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def _settle(ad, items):
+    """倒计时已经走完：点胶囊 × 接下一条，点不到就交引擎收尾。"""
+    ad["countdown_zero"] = True
+    cap = _capsule_item(items)
+    same = cap is not None and ad.get("capsule_last") == (cap.text or "")
+    n = ad.get("capsule_taps", 0)
+    if same and n >= 1:
+        # 同一个胶囊刚点过还没反应，再点就是重复点（真机踩过连点两次）。
+        # 返回 done 交给 engine：countdown_zero 已置位，engine 会调
+        # next_flow 走换条状态机（它按帧决定再点 × 还是改走任务中心出口）。
+        # 这里返回 next 就是空转 —— 连续 player 不算横跳，能一直烧到爆预算。
+        log.log("同一颗胶囊刚点过，交给换条状态机")
+        time.sleep(1.0)
         return "done"
+    pos = _capsule_x(items)
+    if pos is not None and n < 2:
+        ad["capsule_taps"] = n + 1
+        if cap is not None:
+            ad["capsule_last"] = cap.text or ""
+        actions.tap(*pos)
+        log.log("倒计时走完，点胶囊 × 接下一条")
+        time.sleep(0.8)
+        return "advanced"
 
-    log.log("胶囊还剩 %ds，等它走完再点" % sec)
-    time.sleep(sec)
-    return "next"
+    btn = hit(items, NEXT)
+    if btn is not None:
+        actions.tap(*btn.center)
+        log.log("点「%s」接下一段" % (btn.text or "")[:8])
+        time.sleep(0.4)
+        return "advanced"
+
+    log.log("倒计时归零，没东西可点，交给引擎收尾")
+    return "done"
+
+
+def _wait_countdown(ad, sec):
+    """倒计时还没走完：每 2 秒自己 OCR 一眼胶囊，不一口气闷睡。
+
+    闷睡 sec 秒有三个坑（真机都踩过）：
+    ① 中途弹「再看 15 秒可得金币」的挽留层，闷睡期间看不见，等完再点 × 白等一遍；
+    ② 胶囊冻住（读到的数字一直不变），闷睡一圈回来还是同一个数，一圈 20 秒，
+       能一直转到预算烧光（就是日志里连打四遍「胶囊还剩 19s」那种）；
+    ③ 胶囊被广告大字压住读不到，闷睡期间不知道，醒来早就该走 source 兜底了。
+    所以按 POLL 秒一段一段看：读到更小的数就继续等，读到「继续 N 秒」就把
+    等待延长 N 秒，读到同一个数连续两次就判它不是倒计时，直接按播完处置。
+    """
+    left = sec
+    same = 0
+    end = time.time() + min(sec, MAX_WAIT)
+    items = None
+    while time.time() < end:
+        time.sleep(POLL)
+        items = collect.shot_items()
+        now = _seconds(items)
+        if now is None:
+            # 胶囊被挡住或没了：不再自己猜，回引擎重判（引擎在 OCR 判不出时才拉 source）
+            log.log("胶囊这一帧读不到，回引擎重新认页")
+            return "next"
+        if now <= 1:
+            log.log("倒计时走完")
+            return _settle(ad, items)
+        if now == left:
+            same += 1
+            if same >= 2:
+                log.log("胶囊一直停在 %ds 不动，不是倒计时，按播完处置" % now)
+                return _settle(ad, items)
+        else:
+            same = 0
+            left = now
+        extra = _more_seconds(items)
+        if extra:
+            end = max(end, time.time() + min(extra, MAX_WAIT))
+            log.log("提示要再看 %d 秒，接着等" % extra)
+    log.log("等满 %ds 也没归零，不再干等" % min(sec, MAX_WAIT))
+    return _settle(ad, items or collect.shot_items())
