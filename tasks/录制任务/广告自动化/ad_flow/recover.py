@@ -144,14 +144,13 @@ def recover(target="player", *, max_layers=8, bundle=None,
                     page=PAGE, act="done", tag="OK")
             return True
 
-        # 「放弃类」按钮不是返回手段，是"这条广告我不要了"的确认键。
-        # 以前它排在手段表之前、且不受 means / allow_close 约束，于是未知页回退
-        # 一进 recover 就先按「确定放弃」——比 < 还优先。真机 21:08 日志：点了
-        # 「确定放弃」，下一帧还在未知页，层数用尽直接 unknown_stuck，广告白丢。
-        # 现在挪到所有返回手段之后（见下面），并且只有 allow_close 才允许点。
-
-        # 退页面时不接新广告：这里点「领取奖励」等于一边往外退一边往里进。
-        # 「放弃类」弹窗同理：allow_close=False（未知页只点 <）时连弹窗层都不许碰。
+        # 弹窗一律交给 pops（唯一弹窗表），recover 里不再抄一份词表 ——
+        # 以前这里有一段自己写的「忍痛离开/确定放弃」命中就点，绕过了 means 和
+        # allow_close，未知页回退时比 < 还先按放弃键（真机 21:08 日志那条）。
+        # 现在只决定"哪些 kind 这次不许碰"：
+        #   next_ad    退页面时永不接新广告，否则一边往外退一边往里进
+        #   leave / detail_leave  只在 allow_close=False（未知页只点 <）时禁掉，
+        #                 它们的语义是"这条广告我不要了"，不是"返回上一级"
         skip = ("next_ad",) if allow_close else ("next_ad", "leave", "detail_leave")
         if pops.dismiss(items, skip=skip):
             continue
@@ -181,17 +180,6 @@ def recover(target="player", *, max_layers=8, bundle=None,
             log.log(label, page=PAGE, act=key)
             time.sleep(0.25)
             continue
-
-        # 返回手段都试过了，才轮到「忍痛离开 / 确定放弃」这类二次确认。
-        # 而且只在允许关页时点：未知页回退的口径是"只点 <、绝不点 ×"，那就更不能
-        # 替用户按放弃键（那是主动丢掉这条广告的金币）。
-        if allow_close:
-            leave = hit(items, ["忍痛离开", "确定放弃", "仍然离开", "确定离开"])
-            if leave is not None:
-                actions.tap(*[int(v) for v in leave.center])
-                log.log("点「%s」继续退出" % leave.text[:8], page=PAGE, act="leave")
-                time.sleep(0.25)
-                continue
 
         if src_used >= 2:
             log.log("固定手段试完，页面仍没动，停止空点", page=PAGE, act="give_up", tag="ERR")
