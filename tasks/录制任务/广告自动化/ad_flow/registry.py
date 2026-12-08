@@ -7,22 +7,28 @@ ORDER 就是优先级，从上往下第一个 match 为真的页面接管这一�
     goods 压 landing  商品详情页比落地页证据更硬（有价格/SKU）
     chat  压 landing  落地页底部浮着客服条时，先认成会话页，别去点 CTA
     player 必须靠后   只有拿到胶囊证据才算播放页，否则会把落地页认成播放页
+    consult 排最前    但 match 自己排除"顶部有倒计时胶囊"——播放页底部那排
+                      「立即咨询/免费预约」是广告挂件，点了拉起 H5 白烧 20 秒
 
 新增一种页面：在 pages/ 下加一个文件，导出 NAME / match / act，再加进下面的
 ORDER 和 _MODULES 即可，其它文件一行都不用改。
 """
 from ad_flow import log
 from ad_flow.pages import (
-    appstore, center, chat, form, goods, landing, list as list_page, live,
-    login, player, promo, rules, unknown,
+    appstore, center, chat, consult, form, goods, landing, list as list_page,
+    live, login, player, promo, rules, unknown,
 )
 
 ORDER = (
+    "consult",    # 咨询入口：用户口径"等级最高"。屏幕上任何位置出现像按钮的
+                  # 咨询词就点进去 —— 咨询不再只是落地页里的一个小动作，而是
+                  # 一种页面。match 内部自己挡播放页(胶囊)/会话页/收银台/App Store
     "promo",      # 开屏 / 插屏 / 倒计时跳过
     "center",     # 任务中心 / 领福利 / 看广告得金币
     "appstore",   # App Store 产品页、系统图库
+    "live",       # 直播间：必须压住 goods——直播间也挂商品卡（购物团/进店），
+                  # 让 goods 先接就会在直播间里随机点商品，退不出去（真机踩过）
     "goods",      # 商品详情、SKU、价格
-    "live",       # 直播间
     "rules",      # 规则说明 / 金币细则
     "login",      # 登录、手机号授权
     "chat",       # 客服会话
@@ -33,9 +39,18 @@ ORDER = (
     "unknown",    # 兜底：match 恒为真，必须排最后
 )
 
+# 日志里给用户看的名字。文件名是英文，日志不跟着英文走。
+LABEL = {
+    "consult": "咨询入口",
+    "promo": "开屏", "center": "任务中心", "appstore": "App Store",
+    "goods": "商品页", "live": "直播间", "rules": "规则页", "login": "登录页",
+    "chat": "咨询会话", "form": "留资表单", "landing": "落地页",
+    "list": "咨询列表", "player": "广告播放页", "unknown": "未知页面",
+}
+
 _MODULES = {
     m.NAME: m
-    for m in (promo, center, appstore, goods, live, rules, login, chat,
+    for m in (consult, promo, center, appstore, goods, live, rules, login, chat,
               form, landing, list_page, player, unknown)
 }
 
@@ -66,3 +81,8 @@ def check():
             if not callable(getattr(mod, attr, None)):
                 problems.append("%s 缺 %s" % (name, attr))
     return problems
+
+
+def label(name):
+    """页面英文名 → 中文名；没登记的说明是新页面，原样返回提醒补名字。"""
+    return LABEL.get(name, name)

@@ -53,6 +53,7 @@ def new_ad(round_no):
         "errors": [],
         "background": 0,           # 切后台次数
         "unknown_n": 0,            # 兜底页走到第几次（决定"浏览"还是"只返回"）
+        "consult_tried": [],       # 已点过的咨询入口坐标（同一位置不点第二次）
         "src_budget": 2,           # 还能拉几次 source
         "dirty": True,             # 页面在加载：下一帧先等渲染再采
     }

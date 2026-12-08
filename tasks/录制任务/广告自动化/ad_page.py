@@ -88,10 +88,21 @@ def _source_hit(nodes, words, skip_titles=False):
     return None
 
 def _looks_appstore(items):
-    """OCR 判定 App Store 产品详情页：右上角有「完成」，且画面带商店特征词。"""
-    if not any((it.text or "").strip() == "完成" and it.center[1] < 130 for it in items):
+    """OCR 判定 App Store 产品详情页。
+
+    原来要求「完成」+ 商店特征词同时成立。但产品页刚打开时标题/按钮还没渲染，
+    OCR 只读到左上角那个「完成」，特征词一个都没出来，于是被当成未知页，
+    后面 12 步只能在原地空点（真机踩过）。
+    所以补一条：只要「完成」在左上角（x<100）就认 —— App Store 的返回位就在那儿，
+    表单页和网页的「完成」普遍在右上或底部，不会出现在左上。
+    """
+    done = [it for it in items
+            if (it.text or "").strip() == "完成" and it.center[1] < 130]
+    if not done:
         return False
-    return any(w in (it.text or "") for it in items for w in _APPSTORE_WORDS)
+    if any(w in (it.text or "") for it in items for w in _APPSTORE_WORDS):
+        return True
+    return any(it.center[0] < 100 for it in done)
 
 def _appstore_nodes(nodes):
     """source 里是否出现 App Store 系统页的容器 / 特征。"""
@@ -397,8 +408,9 @@ def _capsule_item(items):
 def _countdown_done(items):
     """倒计时是否结束：顶部胶囊变「已成功领取」。
 
-    金币到账提示也是「已成功领取195金币」，从左上角弹出并带「金币」字样，
-    不能当成倒计时结束，否则广告没看完就切条。
+    金币到账提示也是「已成功领取195金币」，从左上角弹出、不带 ×，
+    不能当成倒计时结束，否则广告没看完就切条。结算胶囊末尾带 ×，
+    用 × 区分比靠 x 坐标稳：实测居中结算胶囊中心 x 能到 97，压坐标阈值会被误排。
     """
     for it in items:
         t = (it.text or "").replace(" ", "")
@@ -407,10 +419,7 @@ def _countdown_done(items):
         cx, cy = it.center
         if cy >= 130:
             continue
-        # 金币到账提示贴左上角弹出，文字中心 x 更小；倒计时胶囊是居中排列的，
-        # 「已成功领取927金币」这颗中心 x 约 120，原来的 150 阈值会把它一起排掉，
-        # 结果每条广告都判不出结束、白等满 22 秒上限。
-        if "金币" in t and cx < 100:
+        if "×" not in t and cx < 100:
             continue
         return True
     return False
@@ -465,6 +474,63 @@ def consult_cta(items):
     return None
 
 
+# 咨询入口的「像按钮」判定：同样的三个字，浮球、底部 CTA、大标题、公司名里都有。
+# 只按关键字点，就会点在标题上（「【线上咨询】自闭症筛查」）和公司名上
+# （「xx信息咨询有限公司」），点完什么都没发生（真机踩过）。所以先按形状筛，再打分挑一条。
+_CONSULT_ACT = ("立即咨询", "在线咨询", "免费咨询", "咨询客服", "问客服",
+                "在线客服", "咨询老师", "去咨询", "预约咨询", "我要咨询",
+                "开始咨询", "免费预约咨询", "立即预约咨询", "点我咨询", "咨询一下")
+_CONSULT_ORG = ("咨询有限公司", "信息咨询", "咨询中心", "咨询服务", "咨询机构",
+                "心理咨询", "咨询热线", "健康咨询", "教育咨询", "咨询管理")
+
+
+def consult_entry(items, nodes=None):
+    """挑一条最像客服入口的文字，挑不到返回 None。
+
+    和 consult_cta 的区别：不再要求裸「咨询」必须在屏幕右侧。真实页面上咨询
+    可能是一颗浮球、一条底部 CTA、一张卡片里的入口，位置不固定；位置不固定就
+    只能用「像不像按钮」来筛 —— 短、不在导航/标题区、不是机构名，再按像的程度
+    打分挑最高的一条。
+
+    打分口径（越大越先点）：
+        裸词「咨询 / 咨询TA / 问客服」      +40   （浮球最常见，也最不会点错）
+        带动作词「立即咨询 / 预约咨询 …」    +25
+        屏幕右半边 x>=320                  +12
+        屏幕下半区 y>=560                  +12
+        四个字以内                          +6
+    """
+    best, top = None, 0
+    for it in items or []:
+        t = (it.text or "").strip()
+        if not t or len(t) > 12:
+            continue
+        if not (t in _BARE_CONSULT or "咨询" in t):
+            continue
+        if any(w in t for w in _CONSULT_ORG):
+            continue
+        x, y = it.center
+        if y < 110:
+            continue
+        if "【" in t or "】" in t or "（" in t or "）" in t:
+            continue
+        score = 60
+        if t in _BARE_CONSULT:
+            score += 40
+        elif any(w in t for w in _CONSULT_ACT):
+            score += 25
+        if x >= 320:
+            score += 12
+        if y >= 560:
+            score += 12
+        if len(t) <= 4:
+            score += 6
+        if score > top:
+            best, top = it, score
+    return best
+
+
+# 「点击并体验15秒 额外得300金币」：切下一条时偶尔弹的异常分支页，
+# 顶部挂着上一条的结算胶囊，但它不是播放页。
 def _is_goods(items):
     """是否停在商品广告页 / 商品详情页（有购买动作，一律不点）。
 

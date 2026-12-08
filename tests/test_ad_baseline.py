@@ -17,6 +17,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _helper as H                                   # noqa: E402
+import ad_page                                        # noqa: E402
+from ad_flow import registry                          # noqa: E402
 
 
 class PageFixtureTest(unittest.TestCase):
@@ -331,6 +333,82 @@ class MainEntryTest(unittest.TestCase):
         self.assertEqual(self._run("no_next"), "no_next")
 
 
+class ConsultPageTest(unittest.TestCase):
+    """咨询入口页：任何位置出现「像按钮」的咨询词都要认，且 ORDER 排最高。
+
+    起因（真机 20:51 截图，大众点评商户 H5）：页面上明明有一颗「咨询」浮球，
+    但 landing.match 只认表单结构和留资文案，这张页两样都没有（0 个输入框、
+    底下那行「预约后商户将通过电话尽快联系你」是浅灰小字，OCR 漏读），
+    于是 13 个页面全 match=False，落到 unknown 连滑三帧。
+    """
+
+    AD = {"consult_done": False, "consult_tried": [], "tries": {}, "scroll": 0,
+          "sent": 0, "errors": [], "sent": 0}
+
+    def _frame(self, *items):
+        return {"items": [H.Item(t, c) for t, c in items], "nodes": []}
+
+    def _ad(self):
+        return dict(self.AD, consult_tried=[])
+
+    def test_dianping_page_is_consult_not_unknown(self):
+        frame = self._frame(
+            ("大米和小米·", (141, 71)),
+            ("大众点评·推荐商户", (220, 116)),
+            ("【线上咨询】自闭", (190, 437)),
+            ("激发孩子潜能", (126, 531)),
+            ("培养综合能力", (294, 530)),
+            ("蓝钻天城购物中心", (157, 711)),
+            ("咨询", (351, 762)),          # 右下角浮球
+            ("预约咨询", (336, 810)),       # 底部 CTA
+            ("报名免费试学", (207, 867)),
+        )
+        ad = self._ad()
+        self.assertEqual(registry.match(frame, ad).NAME, "consult")
+
+        tapped = []
+        import ad_flow.actions as actions
+        import ad_flow.pages.consult as consult
+        with mock.patch.object(actions, "tap", lambda *p: tapped.append(p) or True), \
+                mock.patch.object(consult.time, "sleep", lambda *a: None):
+            res = consult.act(frame, ad)
+        self.assertEqual(res, "advanced", "点完一律交给下一帧重认")
+        self.assertEqual(tapped, [(351, 762)], "挑裸「咨询」浮球，不挑底部「预约咨询」")
+        self.assertEqual(ad["consult_tried"], [(351, 762)])
+
+    def test_title_and_org_name_are_not_entries(self):
+        frame = self._frame(
+            ("【线上咨询】自闭", (190, 437)),
+            ("症/孤独症筛查/评", (184, 478)),
+            ("上海汉涛信息咨询有限公司", (208, 780)),
+            ("预约后商户将通过电话尽快联系你", (207, 778)),
+        )
+        self.assertIsNone(ad_page.consult_entry(frame["items"]),
+                          "标题、公司名、说明文字都不许当按钮点")
+        self.assertNotEqual(registry.match(frame, self._ad()).NAME, "consult")
+
+    def test_player_capsule_blocks_consult(self):
+        frame = self._frame(
+            ("咨询", (351, 762)),
+            ("17s后可领取1875金币", (207, 40)),
+        )
+        self.assertNotEqual(registry.match(frame, self._ad()).NAME, "consult",
+                            "还在播放页，底部咨询是广告挂件，点了拉起 H5 白烧 20 秒")
+        self.assertIn(registry.match(frame, self._ad()).NAME, ("player", "promo"))
+
+    def test_same_position_not_tapped_twice(self):
+        frame = self._frame(("咨询", (351, 762)))
+        ad = self._ad()
+        tapped = []
+        import ad_flow.actions as actions
+        import ad_flow.pages.consult as consult
+        with mock.patch.object(actions, "tap", lambda *p: tapped.append(p) or True), \
+                mock.patch.object(consult.time, "sleep", lambda *a: None):
+            self.assertEqual(consult.act(frame, ad), "advanced")
+            self.assertEqual(consult.act(frame, ad), "fail", "同一位置点过还没跳走，认输")
+        self.assertEqual(len(tapped), 1, "同一坐标只点一次")
+
+
 class UnknownPageTest(unittest.TestCase):
     """兜底页：先拟人浏览，再只用 < 回上一级，绝不点 ×。"""
 
@@ -384,8 +462,13 @@ class NextFlowTest(unittest.TestCase):
                          "文案一模一样 = 还是同一颗胶囊，没换")
 
     def test_new_capsule_rejects_empty_frame(self):
+        import ad_flow.collect as collect
         import ad_flow.next_flow as nf
-        self.assertFalse(nf._new_capsule([], ""), "空帧不能当换条成功")
+        # 空 items 时 _cap_text 会退回顶部条 OCR（collect.zone_text 直接连手机）。
+        # 测试里必须把这个真机通道关掉：手机亮着就会读到真胶囊，这条用例变成
+        # 看运气（20:51 截图那次手机亮屏，它就报了 True）。
+        with mock.patch.object(collect, "zone_text", lambda *a, **k: ""):
+            self.assertFalse(nf._new_capsule([], ""), "空帧不能当换条成功")
 
 
 if __name__ == "__main__":
