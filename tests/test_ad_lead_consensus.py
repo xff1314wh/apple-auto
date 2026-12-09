@@ -179,6 +179,21 @@ class PopupRuleTest(unittest.TestCase):
         items = [H.Item("领取奖励", (207, 513))]
         self.assertIsNone(pops.detect(items, []))
 
+    def test_empty_landing_refresh(self):
+        """落地页空状态：整页只有一颗「刷新」，认成 refresh 点它。
+
+        刷新后刷出内容就不该再命中；刷不出来由引擎侧拉黑，只点一次。
+        """
+        import ad_flow.pops as pops
+        items = [H.Item("抱歉，未能匹配到合适的课程", (207, 529)),
+                 H.Item("您可以点击刷新重试，或浏览其他热门好课", (208, 551)),
+                 H.Item("刷新", (207, 603))]
+        got = pops.detect(items, [])
+        self.assertIsNotNone(got)
+        self.assertEqual(got["kind"], "refresh")
+        self.assertEqual((got["x"], got["y"]), (207, 603))
+        self.assertIsNone(pops.detect(items, [], skip=("refresh",)))
+
     def test_activity_task_row_is_not_popup(self):
         """任务中心的日常任务名「投币瓜分百亿金币」不算活动浮层。
 

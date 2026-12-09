@@ -172,6 +172,10 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 ad["next_taken"] = True
                 log.log("已接下一条广告")
                 return {"ok": True, "reason": "finished", "ad": ad}
+            if kind == "refresh":
+                # 「刷新」是空状态页的重试按钮，只点一次：刷出内容下一帧就不命中；
+                # 刷不出来说明这页本来就没课，再点也是空转，直接拉黑让它走返回。
+                ad["pop_skip"] = tuple(ad.get("pop_skip") or ()) + ("refresh",)
             # 点了不验证是这个分支的老毛病：那一下要是没生效（坐标偏到按钮边缘、
             # 被遮罩层挡住、H5 自己没响应），下一帧还是同一个弹窗，就会一路点到
             # 步数用尽 —— 真机上「继续浏览」被连点 22 次，一条广告烧光。
