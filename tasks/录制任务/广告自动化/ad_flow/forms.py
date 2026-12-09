@@ -247,11 +247,12 @@ def _hide_keyboard(settle=1.0):
     _KB_OPENED = False
     btn = _kb_done_button(collect.nodes())
     if btn is None:
-        log.log("没找到键盘上的「完成」，点空白处收键盘", page="form", act="hide_kb")
-        actions.tap(*coords.get("chat_kb_hide"))
+        log.log("没找到键盘上的「完成」，点顶部导航栏收键盘 %s" % (_KB_HIDE_PT,),
+                page="form", act="hide_kb")
+        actions.tap(*_KB_HIDE_PT)
         time.sleep(0.4)
         if actions.keyboard_shown():
-            actions.tap(207, 260)
+            actions.tap(*_KB_HIDE_PT)
             time.sleep(0.4)
         return True
     actions.tap(*[int(v) for v in btn["center"]])
@@ -958,6 +959,11 @@ def _input_point(field):
 
 
 _KB_DONE_WORDS = ("完成", "done", "收起", "收起键盘")
+# 收键盘兜底点：H5 顶部导航栏中间（标题文字）。导航栏除了左返回/右分享没有点击区，
+# 点这里一定让输入框失焦、把键盘收掉。
+# 原来兜底用的是聊天页的 chat_kb_hide=(207,300)，在表单页那是正文/选项区，
+# 8101 上就点到了控件上，键盘不但没收起，还多触发了一次页面行为。
+_KB_HIDE_PT = (207, 96)
 
 
 def _kb_done():
@@ -993,11 +999,12 @@ def close_keyboard():
         actions.tap(*_center_of(btn))
         log.log("点键盘「完成」收键盘", page="form", act="hide_kb")
     else:
-        actions.tap(*coords.get("chat_kb_hide"))
-        log.log("没找到键盘「完成」，点空白处收键盘", page="form", act="hide_kb")
+        actions.tap(*_KB_HIDE_PT)
+        log.log("没找到键盘「完成」，点顶部导航栏收键盘 %s" % (_KB_HIDE_PT,),
+                page="form", act="hide_kb")
     time.sleep(1.0)
     if actions.keyboard_shown():
-        actions.tap(*coords.get("chat_kb_hide"))
+        actions.tap(*_KB_HIDE_PT)
         time.sleep(1.0)
     ok = not actions.keyboard_shown()
     log.log("键盘已收起" if ok else "键盘收不起来", page="form", act="hide_kb",
@@ -1089,6 +1096,37 @@ def _agree(nodes):
 # 宁可多滑一次，也不要跨过去。
 SCROLL_DY = 250
 MAX_FORM_SCREEN = 6      # 一次只走 250pt，屏数上限跟着放宽
+
+_EDIT_TYPES = ("XCUIElementTypeTextField", "XCUIElementTypeTextView",
+               "XCUIElementTypeSecureTextField", "XCUIElementTypeSearchField")
+
+
+def _free_scroll_y(nodes, prefer=710):
+    """挑一个不压在输入框 / 按钮上的滑动起点 y。
+
+    H5 的 input 在 touchstart 就抢焦点，不等抬手。起点只要落在输入框里，
+    这一"滑"就变成"点输入框"：页面纹丝不动，键盘弹起来把底部提交钮盖住，
+    于是每帧都判「本屏无提交钮」，一路滑到步数用尽。
+    真机第4轮 S2 就是这样：起点 710 贴着手机号输入框（中心 746、高 64，
+    覆盖 714~778），连滑 6 次，y=812 的「立即获取1v1定制方案」一次都没读到。
+    """
+    spans = []
+    for n in (nodes or []):
+        t = n.get("type") or ""
+        if t not in _EDIT_TYPES and t != "XCUIElementTypeButton":
+            continue
+        y, h = float(n.get("y") or 0), float(n.get("h") or 0)
+        if h <= 2:
+            continue
+        spans.append((y - 8, y + h + 8))     # 留 8pt 触摸半径余量
+    for d in range(0, 45):
+        cands = (prefer,) if d == 0 else (prefer - d * 10, prefer + d * 10)
+        for cand in cands:
+            if not (120 <= cand <= 780):
+                continue
+            if not any(a <= cand <= b for a, b in spans):
+                return cand
+    return prefer
 
 
 def do_form(ad=None):
@@ -1201,9 +1239,13 @@ def do_form(ad=None):
             else:
                 stalled = 0
             prev_sig = sig
-            # 起点 710 不压到底部手势区；距离 250pt；settle 0.12s 掐掉松手惯性，
-            # 不掐的话 250pt 实际会滚出去 500~700pt，照样划过头
-            actions.swipe(207, 710, 207, 710 - SCROLL_DY, 0.25, settle=0.12)
+            # 上一轮拖拽可能把某个输入框弄聚焦了，键盘挂着会挡住底部提交钮
+            if actions.keyboard_shown():
+                close_keyboard()
+            # 起点必须避开输入框：压在 input 上时 touchstart 就抢焦点，
+            # 这一滑等于点了输入框，页面不动还把提交钮盖住
+            y0 = _free_scroll_y(nodes, 710)
+            actions.swipe(207, y0, 207, y0 - SCROLL_DY, 0.25, settle=0.12)
             time.sleep(0.5)
 
     return {"ok": False, "reason": "incomplete", "filled": filled}

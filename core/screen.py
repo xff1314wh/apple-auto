@@ -43,6 +43,16 @@ def _probe():
             return None
         if 280 <= w <= 1300 and 480 <= h <= 2200:
             return w, h
+        # 宽是垃圾值、高像手机（8101 报 5 x 852）：按 iPhone 宽高比反推宽度。
+        # 393/852 ≈ 0.461，414/896 ≈ 0.462，各代机型都在 0.44~0.47 之间。
+        try:
+            hh = float(h)
+            if 480 <= hh <= 2200:
+                ww = round(hh * 0.462)
+                if 280 <= ww <= 1300:
+                    return float(ww), hh
+        except Exception:
+            pass
         return None
 
     # 1) window/size：session 级，最快。安卓/旧 WDA 用 /wda/ 前缀，
