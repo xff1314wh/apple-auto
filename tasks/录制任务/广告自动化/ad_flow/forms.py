@@ -93,7 +93,8 @@ def _is_lead_cta(t):
     return any(a in t for a in _CTA_ACT) and any(n in t for n in _CTA_NOUN)
 
 
-_SUBMIT_MIN_Y = 480       # 强文案命中时，下半屏即认为是提交钮，不卡按钮宽度
+_SUBMIT_MIN_Y = 300       # 强文案命中就认，不再只认下半屏：一屏滑 250pt，
+                          # 三屏就能把这个按钮顶到屏幕上方，卡 480 会一直判「本屏无提交钮」
 
 
 def _commit_hit(t):
@@ -1287,12 +1288,22 @@ def do_form(ad=None):
             if sig == prev_sig:
                 stalled += 1
                 if stalled >= 3:      # 一次只滑 250pt，同一批字段可能连滑两次才翻过去
+                    # 滑不动了还找不到提交钮：多半是前面几屏把它顶到屏幕上方去了
+                    # （三屏 750pt）。往回捞一把再判一次，捞不到才认输
+                    log.log("滑不动了，往回捞一次提交钮", page="form", act="submit")
+                    actions.swipe(207, 320, 207, 320 + SCROLL_DY * 2, 0.3)
+                    time.sleep(0.4)
+                    nodes, items = collect.nodes(), collect.shot_items()
+                    if _find_submit_node(nodes) is not None or _hit_submit(items) is not None:
+                        stalled = 0
+                        continue
                     break
             else:
                 stalled = 0
             prev_sig = sig
-            # 上一轮拖拽可能把某个输入框弄聚焦了，键盘挂着会挡住底部提交钮
-            if actions.keyboard_shown():
+            # 上一轮拖拽可能把某个输入框弄聚焦了，键盘挂着会挡住底部提交钮。
+            # 别用 actions.keyboard_shown()：14 Pro / 8101 这类标准 WDA 恒 False
+            if keyboard_open():
                 close_keyboard()
             # 起点必须避开输入框：压在 input 上时 touchstart 就抢焦点，
             # 这一滑等于点了输入框，页面不动还把提交钮盖住
