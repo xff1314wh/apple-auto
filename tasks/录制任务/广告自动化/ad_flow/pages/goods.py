@@ -16,6 +16,7 @@ PAGE = NAME
 
 GOODS_TAPS_MAX = 1
 GOODS_SCROLL = True
+SCROLL_MAX = 2       # 滑两屏还找不到商品栏，就认这页没有，交回引擎回播放页
 _TOP = 120
 _BOTTOM = 760
 
@@ -54,17 +55,25 @@ def act(frame, ad):
         actions.tap(*card["center"])
         ad["goods_seen"].add(_key(card))
         ad["goods_taps"] += 1
+        ad["goods_scrolls"] = 0
         log.log("查看商品「%s」(%d,%d)"
                 % (card["label"][:10], card["center"][0], card["center"][1]),
                 page=PAGE, act="tap")
         time.sleep(0.6)
         return "advanced"
 
-    # 没识别到商品栏：下滑一屏浏览，下一帧再找
-    if GOODS_SCROLL and actions.swipe(207, 660, 207, 430, 0.25):
-        log.log("没识别到商品栏，下滑一屏再找（已看 %d 个）" % ad["goods_taps"],
+    # 没识别到商品栏：滑一屏再找，但最多滑 SCROLL_MAX 次。
+    # 一路滑下去是最坑的 —— 这页压根没有商品栏（列表/详情页被误判成商品页），
+    # 每步滑一下，12 步全烧在这里，倒计时也没人管（真机日志：第7轮 S9~S12
+    # 全是「没识别到商品栏，下滑一屏再找（已看 0 个）」）。
+    n = ad.get("goods_scrolls", 0)
+    if GOODS_SCROLL and n < SCROLL_MAX and actions.swipe(207, 660, 207, 430, 0.25):
+        ad["goods_scrolls"] = n + 1
+        log.log("这页没找到商品栏，下滑再看一眼（%d/%d）" % (n + 1, SCROLL_MAX),
                 page=PAGE, act="scroll")
         time.sleep(0.4)
         return "advanced"
-    log.log("商品页没可点商品，交回引擎", page=PAGE, act="finish", tag="WARN")
-    return "next"
+    log.log("滑了 %d 屏还是没有商品栏，这页不是商品页，回播放页" % n,
+            page=PAGE, act="finish", tag="WARN")
+    # done 交给引擎：倒计时没走完它会 recover 回播放页（页面自己不许调 recover）
+    return "done"

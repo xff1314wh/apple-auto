@@ -53,6 +53,7 @@ def new_ad(round_no):
         "errors": [],
         "background": 0,           # 切后台次数
         "unknown_n": 0,
+        "goods_scrolls": 0,         # 商品页在没商品栏时滑了几屏（滑满就退出）
         "next_n": 0,               # 同一个页面连着几步只会说"交回引擎"
         "next_at": None,            # 兜底页走到第几次（决定"浏览"还是"只返回"）
         "consult_tried": [],       # 已点过的咨询入口坐标（同一位置不点第二次）
