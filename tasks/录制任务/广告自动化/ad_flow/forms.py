@@ -13,6 +13,7 @@ import re
 import time
 
 import quick
+import screen
 
 try:
     from PIL import Image
@@ -222,58 +223,9 @@ def _field_eid(placeholder):
     return None
 
 
-_KB_OPENED = False
-
-
-def _kb_done_button(nodes):
-    """键盘工具条上的「完成 / Done」（y>380，避免命中页面自己的完成键）。"""
-    for n in nodes or []:
-        if n.get("type") != "XCUIElementTypeButton":
-            continue
-        t = ((n.get("name") or "") + " " + (n.get("value") or "")).replace(" ", "")
-        if t in ("完成", "Done", "收起", "收起键盘") and n["center"][1] > 380:
-            return n
-    return None
-
-
-def _hide_keyboard(settle=1.0):
-    """本轮弹过键盘才收；点键盘自带「完成」，没有就点空白。
-
-    settle 至少要 1 秒：键盘收起是个 250ms 的动画，点完立刻去点下一步，
-    这一步会落在还没落下的键盘上，等于白点（真机踩过：收完马上点选项，
-    实际点到了键盘上，选项一个都没选中，键盘也还挂着）。
-    """
-    global _KB_OPENED
-    if not _KB_OPENED:
-        return True
-    _KB_OPENED = False
-    btn = _kb_done_button(collect.nodes())
-    if btn is None:
-        log.log("没找到键盘上的「完成」，点顶部导航栏收键盘 %s" % (_KB_HIDE_PT,),
-                page="form", act="hide_kb")
-        actions.tap(*_KB_HIDE_PT)
-        time.sleep(0.4)
-        if keyboard_open():
-            actions.tap(*_KB_HIDE_PT)
-            time.sleep(0.4)
-        return True
-    actions.tap(*[int(v) for v in btn["center"]])
-    log.log("键盘已收起（点「完成」%d,%d）" % (int(btn["center"][0]), int(btn["center"][1])),
-            page="form", act="hide_kb")
-    time.sleep(settle)
-    return True
-
-
 def _fill_field(n, text, eid=None):
-    """聚焦并写入一个输入框：标准 clear → 真实键盘输入；拿不到句柄才按坐标点。"""
-    global _KB_OPENED
-    _KB_OPENED = True
-    target = _field_eid(n["placeholder"] or n["value"]) or eid
-    if target:
-        return actions.fill_element(target, text)
-    actions.tap(*n["center"])
-    actions.keys(text)
-    return True
+    """兼容旧入口：节点塞进 field 结构，走同一条 fill_text。"""
+    return fill_text({"node": n, "_eid": eid}, text)
 
 
 # ============ 单选组 ============
@@ -1064,11 +1016,15 @@ def _norm(t):
 
 
 def fill_text(field, text):
-    """聚焦 → 清空 → 输入一次。有句柄走标准 clear，没有才坐标落点 + 少量退格。"""
+    """聚焦 → 清空 → 输入一次。有句柄走标准 clear，没有才坐标落点 + 少量退格。
+
+    这是唯一的填字入口：_fill_field / _write_textfield / do_form 全部走这里，
+    别再另起一套（同一件事两条路是这套代码最乱的地方）。
+    """
     ph = ""
     if field.get("node"):
         ph = field["node"].get("placeholder") or field["node"].get("value") or ""
-    eid = _field_eid(ph)
+    eid = field.get("_eid") or _field_eid(ph)
     if eid:
         actions.fill_element(eid, text)
         time.sleep(0.3)
@@ -1097,7 +1053,7 @@ def _dot_yellow(box):
         return False
     try:
         im = Image.open(io.BytesIO(data)).convert("RGB")
-        sc = im.width / 414.0
+        sc = im.width / float(screen.size()[0])      # 写死 414 在 393 机型上会错开 5%
         x0, y0, w, h = box["x"], box["y"], box["w"], box["h"]
         cx, cy = x0 + w / 2.0, y0 + h / 2.0
         pts = [(cx, cy),

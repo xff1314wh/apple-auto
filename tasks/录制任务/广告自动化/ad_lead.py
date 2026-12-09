@@ -150,12 +150,12 @@ def handle_lead():
                 log.log("source 兜底填入（%s）于 %s" % (kind, f["center"]),
                         page=PAGE, act="fill")
 
-            forms._hide_keyboard()
+            forms.close_keyboard()
 
             # 选项坐标现取：键盘开合 / 滚动后旧坐标必然点空
             for _round in range(10):
                 if actions.keyboard_shown():
-                    forms._hide_keyboard()
+                    forms.close_keyboard()
                     time.sleep(1.0)
                     continue
                 fresh = collect.shot_items()
