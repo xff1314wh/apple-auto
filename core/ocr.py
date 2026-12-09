@@ -189,7 +189,24 @@ def _gpu_available() -> bool:
         return False
 
 
-_BACKENDS = {"rapid": RapidOcrBackend}
+class ServiceBackend(OcrBackend):
+    """走本机常驻 OCR 服务（core/ocr_service.py），多进程共用一份引擎。
+
+    真正的请求转发在 recognize() 里由 _service_recognize 完成；这个类存在
+    只是为了让 device="service" 能通过后端白名单校验。
+    """
+
+    name = "service"
+
+    def __init__(self, device="service"):
+        self.requested = "service"
+        self.actual = "service"
+
+    def recognize(self, image):
+        raise RuntimeError("ServiceBackend 由 recognize() 转发，不该直接调用")
+
+
+_BACKENDS = {"rapid": RapidOcrBackend, "service": ServiceBackend}
 _backend_cache = {}
 
 
@@ -197,8 +214,8 @@ def set_device(device: str) -> str:
     """切换推理设备，已加载的引擎会被丢弃，下次识别按新设备重建。"""
     global OCR_DEVICE
     d = (device or "cpu").strip().lower()
-    if d not in ("cpu", "gpu"):
-        raise ValueError(f"OCR 设备只能是 cpu/gpu，收到 {device!r}")
+    if d not in ("cpu", "gpu", "service"):
+        raise ValueError(f"OCR 设备只能是 cpu/gpu/service，收到 {device!r}")
     if d != OCR_DEVICE:
         OCR_DEVICE = d
         _backend_cache.clear()
@@ -234,6 +251,42 @@ def _to_ndarray(image):
     return np.array(_load_pil(image))
 
 
+def _png_bytes(image) -> bytes:
+    """拿原图 PNG 字节：本来就是 PNG 的直接用，别为了发服务解一遍再压一遍。"""
+    if isinstance(image, (bytes, bytearray)):
+        head = bytes(image[:8])
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            return bytes(image)
+    buf = io.BytesIO()
+    _load_pil(image).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _service_recognize(image) -> List["OcrItem"]:
+    """把一帧发给常驻 OCR 服务，按返回的原始尺寸归一化到 points 坐标。"""
+    import ocr_service
+    payload = ocr_service.request_ocr(
+        _png_bytes(image), port=int(os.environ.get("OCR_SERVICE_PORT", "8200")))
+    img_w = float(payload.get("w") or 0)
+    img_h = float(payload.get("h") or 0)
+    if not img_w or not img_h:
+        return []
+
+    items: List[OcrItem] = []
+    for it in payload.get("items") or []:
+        box = it.get("box") or []
+        if not box:
+            continue
+        xs = [p[0] for p in box]
+        ys = [p[1] for p in box]
+        cx = sum(xs) / len(xs) / img_w * PHONE_W
+        cy = sum(ys) / len(ys) / img_h * PHONE_H
+        pt_box = [[x / img_w * PHONE_W, y / img_h * PHONE_H] for x, y in box]
+        items.append(OcrItem(str(it.get("text") or "").strip(),
+                             (cx, cy), pt_box, float(it.get("score") or 1.0)))
+    return items
+
+
 def recognize(image, backend: str = "rapid", device: Optional[str] = None) -> List[OcrItem]:
     """识别图片，返回标准化 OcrItem 列表。
 
@@ -245,6 +298,18 @@ def recognize(image, backend: str = "rapid", device: Optional[str] = None) -> Li
         raise ValueError(f"未知 OCR 后端: {backend}，可选 {list(_BACKENDS)}")
 
     use_device = (device or OCR_DEVICE).strip().lower()
+
+    if use_device == "service":
+        # 共享服务优先；连不上就按 OCR_SERVICE_FALLBACK 回落本地推理，不中断流程
+        try:
+            return _service_recognize(image)
+        except Exception as e:
+            fb = os.environ.get("OCR_SERVICE_FALLBACK", "gpu").strip().lower()
+            if fb not in ("cpu", "gpu"):
+                fb = "cpu"
+            print(f"[ocr] 共享服务不可用（{e}），回退 {fb}")
+            return recognize(image, backend=backend, device=fb)
+
     key = (backend, use_device)
     if key not in _backend_cache:
         _backend_cache[key] = _BACKENDS[backend](device=use_device)

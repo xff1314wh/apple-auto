@@ -28,6 +28,7 @@ import devices  # noqa: E402
 import task_registry  # noqa: E402
 import handoff  # noqa: E402
 import combo  # noqa: E402
+import ocr_service  # noqa: E402
 
 TICKET = "tasks/通用/fasttap.py"
 DM = "tasks/大麦抢票/dm_ticket.py"
@@ -1046,7 +1047,7 @@ class App:
     # 全局参数（不分任务）：统一存进 params 文件里的保留键
     GLOBAL_KEY = "_global"
     # 界面文案 -> 传给子进程的 OCR_DEVICE 值
-    OCR_DEVICES = {"CPU": "cpu", "GPU": "gpu"}
+    OCR_DEVICES = {"CPU": "cpu", "GPU": "gpu", "共享服务": "service"}
 
     def __init__(self, root):
         self.root = root
@@ -1068,6 +1069,7 @@ class App:
         self.combo_steps = []
         self.preview = None
         self.log_tabs = {}
+        self.ocr_svc = None
 
         root.title("苹果手机自动化")
         root.geometry("1200x720")
@@ -1079,6 +1081,7 @@ class App:
         self._select(0)
         self.root.after(80, self._drain)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._ensure_ocr_service()
 
     def _sync_devices(self):
         """枚举设备并分配槽位；没有设备时不报错，按单机默认槽位 0 继续。"""
@@ -1156,7 +1159,59 @@ class App:
                 self.preview.close()
         except Exception:
             pass
+        try:
+            if self.ocr_svc is not None and self.ocr_svc.poll() is None:
+                self.ocr_svc.terminate()
+        except Exception:
+            pass
         self.root.destroy()
+
+    # ---- OCR 共享服务：GUI 打开时伴生拉起，多任务进程共用一份引擎 ----
+
+    def _ensure_ocr_service(self):
+        """确认共享服务在跑；没跑就拉起一个，已在跑（别的实例起的）直接复用。"""
+        if ocr_service.available():
+            dev = (ocr_service.device_of() or "未知").upper()
+            self._log(f"OCR 共享服务已在运行（:{ocr_service.PORT}，{dev}）")
+            self._svc_state("运行中", "#0a7a52")
+            return
+        creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+        try:
+            self.ocr_svc = subprocess.Popen(
+                [PY, os.path.join(ROOT, "core", "ocr_service.py")],
+                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=env, creationflags=creation)
+        except Exception as e:
+            self._log(f"OCR 共享服务启动失败：{e}")
+            self._svc_state("未启动", "#c0392b")
+            return
+        self._svc_state("启动中", "#b8860b")
+        self._poll_ocr_service(0)
+
+    def _poll_ocr_service(self, n):
+        """主线程定时轮询就绪。不开线程：tkinter 的 after 不能跨线程调。"""
+        if ocr_service.available(timeout=0.2):
+            self._on_svc_ready()
+        elif n >= 60:
+            self._on_svc_timeout()
+        else:
+            self.root.after(500, lambda: self._poll_ocr_service(n + 1))
+
+    def _on_svc_ready(self):
+        dev = (ocr_service.device_of() or "未知").upper()
+        self._log(f"OCR 共享服务已就绪（:{ocr_service.PORT}，{dev}）")
+        self._svc_state("运行中", "#0a7a52")
+
+    def _on_svc_timeout(self):
+        self._log("OCR 共享服务启动超时；设备选「共享服务」时会自动回退本地推理")
+        self._svc_state("超时", "#c0392b")
+
+    def _svc_state(self, text, color):
+        try:
+            self.svc_label.configure(text=f"OCR 服务：{text}", foreground=color)
+        except Exception:
+            pass
 
     def _toggle_preview(self):
         # 手机画面预览开关：默认关闭；需要时打开，关闭即停掉读流/解码线程。
@@ -1209,6 +1264,9 @@ class App:
                   font=("Microsoft YaHei UI", 15, "bold")).pack(side="left")
         self.status = ttk.Label(title_bar, text="设备：未检查", foreground="#888")
         self.status.pack(side="right")
+        self.svc_label = ttk.Label(title_bar, text="OCR 服务：未启动",
+                                   foreground="#888")
+        self.svc_label.pack(side="right", padx=(0, 16))
 
         # —— 工具行：按功能分组，组间竖线分隔 ——
         tool_bar = ttk.Frame(self.root, padding=(14, 0, 14, 6))
@@ -1726,7 +1784,9 @@ class App:
             self._save_params()
         self._log(f"\n>>> {op['group']} / {op['name']}", slot)
         self._log("    " + " ".join(str(c) for c in cmd[1:]), slot)
-        extra = {"OCR_DEVICE": self.globals.get("ocr_device", "cpu")}
+        extra = {"OCR_DEVICE": self.globals.get("ocr_device", "cpu"),
+                 "OCR_SERVICE_PORT": str(ocr_service.PORT),
+                 "OCR_SERVICE_FALLBACK": "gpu"}
         # 每台设备注入自己那套 WDA 端口 / UDID，子进程之间完全隔离
         extra.update(devices.env_for(slot, self._dev_item(slot) or {}))
         if runner.start(cmd, extra_env=extra):
