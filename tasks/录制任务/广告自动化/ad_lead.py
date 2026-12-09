@@ -54,7 +54,7 @@ def handle_lead():
     gate_items = collect.shot_items()
     gate_nodes = collect.nodes()
     if not is_lead_form(gate_items, gate_nodes):
-        log.log("这一帧不是表单页，不填", page=PAGE, act="gate")
+        log.log("当前帧非表单页，跳过", page=PAGE, act="gate")
         return _result(False, "no_form", [])
 
     used_opt_names = set()
@@ -76,7 +76,7 @@ def handle_lead():
         exp = hit(items, ["展开"])
         if exp is not None:
             actions.tap(*exp.center)
-            log.log("点「展开」放出折叠分组", page=PAGE, act="expand")
+            log.log("点击「展开」展开分组", page=PAGE, act="expand")
             time.sleep(0.7)
             items = collect.shot_items()
 
@@ -126,7 +126,7 @@ def handle_lead():
                     used_opt_names.add(oname)
                     tapped_pts.append((int(pt[0]), int(pt[1])))
                     filled_names.append("option:%s" % oname)
-                    log.log("source 点选选项 %s（%s）" % (oname, b["title"]),
+                    log.log("节点选择选项 %s（%s）" % (oname, b["title"]),
                             page=PAGE, act="pick")
 
             # 未归属到标题的输入框：按占位词兜底
@@ -147,7 +147,7 @@ def handle_lead():
                 forms._write_textfield(f, kind, eid, filled_fields, filled_kinds)
                 filled_keys.add((kind, "", hint))
                 filled_names.append(kind)
-                log.log("source 兜底填入（%s）于 %s" % (kind, f["center"]),
+                log.log("节点兜底填写（%s）于 %s" % (kind, f["center"]),
                         page=PAGE, act="fill")
 
             forms.close_keyboard()
@@ -174,7 +174,7 @@ def handle_lead():
                 used_opt_names.add(o["label"])
                 tapped_pts.append((x, y))
                 filled_names.append("option:%s" % o["label"])
-                log.log("点选选项 %s（OCR 实时 %d,%d）" % (o["label"], x, y),
+                log.log("选择选项 %s（实时 %d,%d）" % (o["label"], x, y),
                         page=PAGE, act="pick")
                 time.sleep(0.3)
 
@@ -188,7 +188,7 @@ def handle_lead():
                     box = forms._agree_dot(nodes, agree)
                     if box is not None and forms._dot_checked(box):
                         agreed = True
-                        log.log("隐私协议默认已勾选，跳过", page=PAGE, act="agree")
+                        log.log("隐私协议默认已勾选", page=PAGE, act="agree")
                     else:
                         cx, cy = box["center"] if box else (max(24, int(agree["x"] - 12)), agree["center"][1])
                         actions.tap(cx, cy)
@@ -198,17 +198,17 @@ def handle_lead():
                         box2 = forms._agree_dot(after, agree)
                         if box2 is not None and not forms._dot_checked(box2):
                             actions.tap(*[int(v) for v in box2["center"]])
-                            log.log("勾选状态点反了，已补点回选中", page=PAGE, act="agree")
+                            log.log("勾选状态错误，已重新勾选", page=PAGE, act="agree")
 
             progress = (len(tapped_pts) > taps_before
                         or len(filled_fields) > fields_before)
             idle_screens = 0 if progress else idle_screens + 1
             if idle_screens >= 2:
-                log.log("连续两屏零进展，停止填表", page=PAGE, act="fill")
+                log.log("连续 2 屏无进展，停止填写", page=PAGE, act="fill")
                 return _result(False, "no_progress", filled_names)
             if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
-                log.log("本屏做完（选项 +%d / 字段 +%d），下滑继续"
+                log.log("本屏完成（选项 %d / 字段 %d），向下滑动"
                         % (len(tapped_pts) - taps_before, len(filled_fields) - fields_before),
                         page=PAGE, act="scroll")
                 actions.swipe(207, 660, 207, 520, 220)
@@ -217,16 +217,16 @@ def handle_lead():
 
             if forms._masked_phone(nodes):
                 if not forms._force_phone(textfields):
-                    log.log("电话改不成完整号，放弃提交（不用脱敏历史号）",
+                    log.log("手机号无法补全，取消提交（不使用脱敏号码）",
                             page=PAGE, act="submit")
                     return _result(False, "masked_phone", filled_names)
                 nodes = collect.nodes()
 
             if not filled_kinds and not tapped_pts:
-                log.log("没填到字段也没勾选项，放弃提交", page=PAGE, act="submit")
+                log.log("无字段与选项可填，取消提交", page=PAGE, act="submit")
                 return _result(False, "nothing_filled", filled_names)
             if forms._select_row(nodes) is not None:
-                log.log("必选项仍是「请选择」，提交会被打回，放弃", page=PAGE, act="submit")
+                log.log("必选项未选择，取消提交", page=PAGE, act="submit")
                 return _result(False, "required_blocked", filled_names)
 
             time.sleep(0.6)
@@ -235,19 +235,19 @@ def handle_lead():
             btn = forms._hit_submit(fresh)
             if btn is not None and _on_screen(btn.center):
                 actions.tap(*btn.center)
-                log.log("已点提交（OCR 实时定位），立即返回", page=PAGE, act="submit")
+                log.log("已提交（实时定位）", page=PAGE, act="submit")
                 time.sleep(forms.TAP_GAP)
                 return _result(True, "submitted", filled_names)
             sub = forms._find_submit_node(fresh_nodes)
             if sub is not None and _on_screen(sub["center"]):
                 actions.tap(*sub["center"])
-                log.log("已点提交（source 定位），立即返回", page=PAGE, act="submit")
+                log.log("已提交（节点定位）", page=PAGE, act="submit")
                 time.sleep(forms.TAP_GAP)
                 return _result(True, "submitted", filled_names)
             code_pos = forms._find_code_btn(fresh, fresh_nodes)
             if code_pos is not None:
                 actions.tap(code_pos[0], code_pos[1])
-                log.log("已点「获取验证码」（拆行兜底），立即返回", page=PAGE, act="submit")
+                log.log("已点击「获取验证码」（拆行兜底）", page=PAGE, act="submit")
                 time.sleep(forms.TAP_GAP)
                 return _result(True, "submitted", filled_names)
 
@@ -260,26 +260,26 @@ def handle_lead():
                 if kind == "phone":
                     eid = forms._field_eid(it.text or "")
                     if eid is None:
-                        log.log("手机号框拿不到句柄，跳过（避免残留拼接）", page=PAGE, act="fill")
+                        log.log("未获取手机号输入框，跳过", page=PAGE, act="fill")
                         continue
                     forms._fill_field({"placeholder": it.text or "", "value": "",
                                        "center": it.center}, forms.gen_phone(), eid)
                     filled_kinds.add("phone")
                     filled_names.append("phone")
-                    log.log("OCR 填入随机手机号（已先清空）", page=PAGE, act="fill")
+                    log.log("已填入手机号（先清空）", page=PAGE, act="fill")
                 elif kind == "name":
                     actions.tap(*it.center)
                     actions.keys(forms.gen_name())
                     filled_kinds.add("name")
                     filled_names.append("name")
-                    log.log("OCR 填入随机姓名", page=PAGE, act="fill")
+                    log.log("已填入姓名", page=PAGE, act="fill")
 
             if not agreed:
                 agree = hit(items, AGREEMENT_WORDS)
                 if agree:
                     actions.tap(max(24, int(agree.box[0][0] - 24)), int(agree.center[1]))
                     agreed = True
-                    log.log("OCR 勾选隐私协议", page=PAGE, act="agree")
+                    log.log("已勾选隐私协议", page=PAGE, act="agree")
 
             for row in forms._ocr_option_rows(items):
                 for o in row:
@@ -292,22 +292,22 @@ def handle_lead():
                     used_opt_names.add(o["label"])
                     tapped_pts.append(o["center"])
                     filled_names.append("option:%s" % o["label"])
-                    log.log("点选选项 %s（OCR 组 y=%d）" % (o["label"], o["center"][1]),
+                    log.log("选择选项 %s（第 %d 行）" % (o["label"], o["center"][1]),
                             page=PAGE, act="pick")
                     break
 
             if not filled_kinds and not tapped_pts:
-                log.log("没填到字段也没勾选项，放弃提交", page=PAGE, act="submit")
+                log.log("无字段与选项可填，取消提交", page=PAGE, act="submit")
                 return _result(False, "nothing_filled", filled_names)
             progress = (len(tapped_pts) > taps_before
                         or len(filled_fields) > fields_before)
             idle_screens = 0 if progress else idle_screens + 1
             if idle_screens >= 2:
-                log.log("连续两屏零进展，停止填表", page=PAGE, act="fill")
+                log.log("连续 2 屏无进展，停止填写", page=PAGE, act="fill")
                 return _result(False, "no_progress", filled_names)
             if progress and screen < 3 \
                     and hit(items, ["为您精选", "猜你喜欢", "划到底啦", "热门推荐"]) is None:
-                log.log("本屏做完，下滑继续", page=PAGE, act="scroll")
+                log.log("本屏完成，向下滑动", page=PAGE, act="scroll")
                 actions.swipe(207, 660, 207, 520, 220)
                 time.sleep(forms.LEAD_SCROLL_WAIT)
                 continue
@@ -317,13 +317,13 @@ def handle_lead():
             btn = forms._hit_submit(fresh)
             if btn:
                 actions.tap(*btn.center)
-                log.log("已点提交（OCR 兜底定位），立即返回", page=PAGE, act="submit")
+                log.log("已提交（兜底定位）", page=PAGE, act="submit")
                 time.sleep(forms.TAP_GAP)
                 return _result(True, "submitted", filled_names)
             code_pos = forms._find_code_btn(fresh, fresh_nodes)
             if code_pos is not None:
                 actions.tap(code_pos[0], code_pos[1])
-                log.log("已点「获取验证码」（兜底），立即返回", page=PAGE, act="submit")
+                log.log("已点击「获取验证码」（兜底）", page=PAGE, act="submit")
                 time.sleep(forms.TAP_GAP)
                 return _result(True, "submitted", filled_names)
 
@@ -339,13 +339,13 @@ def handle_lead():
     sub2 = forms._find_submit_node(nodes2) if nodes2 else None
     if sub2 is not None:
         actions.tap(*sub2["center"])
-        log.log("已点提交（回顶后 source 定位）", page=PAGE, act="submit")
+        log.log("已提交（回顶后节点定位）", page=PAGE, act="submit")
         return _result(True, "submitted", filled_names)
     btn2 = forms._hit_submit(items)
     if btn2 is not None:
         actions.tap(*btn2.center)
-        log.log("已点提交（回顶后 OCR 定位）", page=PAGE, act="submit")
+        log.log("已提交（回顶后实时定位）", page=PAGE, act="submit")
         return _result(True, "submitted", filled_names)
-    log.log("四屏走完没找到提交按钮", page=PAGE, act="submit")
+    log.log("滑动 4 屏未找到提交按钮", page=PAGE, act="submit")
     return _result(False, "submit_missing", filled_names)
 

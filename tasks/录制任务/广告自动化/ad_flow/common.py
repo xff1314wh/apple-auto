@@ -173,13 +173,13 @@ def send_text():
                     for it in collect.shot_items()):
             typed_ok = True
             break
-        log.log("字没进输入框（点的是 %d,%d），重来一次" % (int(pos[0]), int(pos[1])),
+        log.log("输入失败（点击 %d,%d），重试" % (int(pos[0]), int(pos[1])),
                 page=PAGE, act="send", tag="WARN")
         if _kb_open():
             actions.tap(*coords.get("chat_kb_hide"))
             time.sleep(0.6)
     if not typed_ok:
-        log.log("输入框打不进字，这句不发", page=PAGE, act="send", tag="ERR")
+        log.log("无法输入，取消发送", page=PAGE, act="send", tag="ERR")
         return False
 
     # 收键盘：键盘弹着时整页上移，发送键位置和收起后不一样
@@ -187,7 +187,7 @@ def send_text():
     time.sleep(1.0)
     nodes = collect.nodes()
     spos = _send_btn(nodes, collect.shot_items(), pos)
-    log.log("点发送 %s" % (tuple(int(v) for v in spos),), page=PAGE, act="send")
+    log.log("点击发送 %s" % (tuple(int(v) for v in spos),), page=PAGE, act="send")
     actions.tap(*spos)
     time.sleep(0.5)
 
@@ -197,9 +197,9 @@ def send_text():
         txt = " ".join((i.text or "") for i in collect.shot_items()
                        if i.center[1] < 700)
         if text[:6] in txt:
-            log.log("已发送咨询：%s" % text, page=PAGE, act="send")
+            log.log("已发送：%s" % text, page=PAGE, act="send")
             return True
-    log.log("点了发送，会话里没出现这句话，等于没发出去", page=PAGE, act="send", tag="ERR")
+    log.log("消息未发出（会话中未出现）", page=PAGE, act="send", tag="ERR")
     return False
 
 
@@ -210,24 +210,24 @@ def open_consult(page):
     """
     items = page["items"]
     if in_chat(items):
-        log.log("已在咨询会话页，直接发话术", page=PAGE, act="open")
+        log.log("已在会话页，直接发送", page=PAGE, act="open")
         return send_text()
 
     cta = hit(items, LEAD_CTA)
     if cta is not None:
-        log.log("落地页转化入口「%s」，点它进下一层" % cta.text, page=PAGE, act="open")
+        log.log("点击转化入口「%s」" % cta.text, page=PAGE, act="open")
         actions.tap(*cta.center)
         time.sleep(0.9)
         after = collect.shot_items()
         if in_chat(after):
             return send_text()
         if is_lead_form(after, []):
-            log.log("转化入口开的是留资表单，交给表单页", page=PAGE, act="open")
+            log.log("转化入口为留资表单", page=PAGE, act="open")
             return False
 
     btn = consult_cta(items)
     if btn is None:
-        log.log("没找到咨询入口，不盲点固定坐标", page=PAGE, act="open")
+        log.log("未找到咨询入口", page=PAGE, act="open")
         return False
     actions.tap(*btn.center)
     time.sleep(1.2)
@@ -246,7 +246,7 @@ def open_consult(page):
         after = collect.shot_items()
     if in_chat(after):
         return send_text()
-    log.log("点开后没进会话", page=PAGE, act="open")
+    log.log("点击后未进入会话", page=PAGE, act="open")
     return False
 
 
@@ -254,8 +254,8 @@ def run_form():
     """跑一遍留资表单，返回 {"ok","reason","filled"}。"""
     import ad_lead
     r = ad_lead.handle_lead()
-    log.log("表单结果 ok=%s reason=%s 填了 %d 项"
-            % (r.get("ok"), r.get("reason"), len(r.get("filled") or [])),
+    log.log("表单结果：%s，填写 %d 项"
+            % ("已提交" if r.get("ok") else "未提交", len(r.get("filled") or [])),
             page="form", act="result",
             tag="OK" if r.get("ok") else "WARN")
     return r
@@ -268,13 +268,13 @@ def close_appstore(items, nodes=None):
         pos = next((n["center"] for n in nodes
                     if n["type"] == "XCUIElementTypeButton" and "完成" in (n["name"] or "")), None)
     if pos is None:
-        log.log("App Store 页没找到「完成」，不乱点", page="appstore", act="close")
+        log.log("App Store 页未找到「完成」", page="appstore", act="close")
         return False
     actions.tap(int(pos[0]), int(pos[1]))
-    log.log("App Store 页：点「完成」(%d,%d)" % (int(pos[0]), int(pos[1])),
+    log.log("点击「完成」(%d,%d)" % (int(pos[0]), int(pos[1])),
             page="appstore", act="close")
     time.sleep(0.6)
     if _looks_appstore(collect.shot_items()):
-        log.log("点了「完成」页面没退掉", page="appstore", act="close", tag="WARN")
+        log.log("点击「完成」后未退出", page="appstore", act="close", tag="WARN")
         return False
     return True

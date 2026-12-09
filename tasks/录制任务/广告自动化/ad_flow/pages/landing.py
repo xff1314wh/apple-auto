@@ -27,11 +27,11 @@ def act(frame, ad):
     if ad["scroll"] < MAX_SCROLL:
         ad["scroll"] += 1
         if actions.swipe(207, 660, 207, 420, 0.25):
-            log.log("落地页下滑找表单 %d/%d" % (ad["scroll"], MAX_SCROLL),
+            log.log("落地页：下滑查找表单 %d/%d" % (ad["scroll"], MAX_SCROLL),
                     page=PAGE, act="scroll")
             time.sleep(0.4)
             return "advanced"
 
-    log.log("落地页既没咨询入口也没表单（已滑 %d 次）" % ad["scroll"],
+    log.log("落地页未找到咨询入口和表单（已滑动 %d 次）" % ad["scroll"],
             page=PAGE, act="give_up", tag="WARN")
     return "fail"

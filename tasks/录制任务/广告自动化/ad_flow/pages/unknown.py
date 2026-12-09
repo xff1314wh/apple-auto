@@ -41,7 +41,7 @@ def act(frame, ad):
     ad["unknown_n"] = n + 1
 
     if n < BROWSE_TIMES:
-        log.log("兜底页拟人%s浏览" % _browse(), page=PAGE, act="browse")
+        log.log("兜底页%s浏览" % _browse(), page=PAGE, act="browse")
         time.sleep(random.uniform(1.0, 2.0))
         return "advanced"
 
@@ -50,11 +50,11 @@ def act(frame, ad):
                          means=("corner", "gesture"), allow_close=False,
                          max_layers=2)
     if ok:
-        log.log("未知页已返回上一级，回到广告链", page=PAGE, act="back", tag="OK")
+        log.log("已返回上一级，回到广告链", page=PAGE, act="back", tag="OK")
         ad["unknown_n"] = 0
         return "advanced"
 
-    log.log("这个页面认不出来，左上角返回也退不出去")
+    log.log("页面无法识别，返回失败")
     if n + 1 >= BROWSE_TIMES + RETURN_TRIES:
         return "fail"
     return "advanced"

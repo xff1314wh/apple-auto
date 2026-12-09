@@ -59,17 +59,17 @@ def act(frame, ad):
     tried = ad.setdefault("consult_tried", [])
     pos = (int(cand.center[0]), int(cand.center[1]))
     if any(abs(pos[0] - p[0]) <= 40 and abs(pos[1] - p[1]) <= 40 for p in tried):
-        log.log("「%s」这个位置点过了还没跳走，这页认输" % (cand.text or ""),
+        log.log("「%s」已点击但未跳转，放弃本页" % (cand.text or ""),
                 page=PAGE, act="stuck", tag="WARN")
         return "fail"
     if len(tried) >= MAX_TRY:
-        log.log("咨询入口试了 %d 个都没进去，这页认输" % len(tried),
+        log.log("已尝试 %d 个咨询入口，均未进入" % len(tried),
                 page=PAGE, act="give_up", tag="WARN")
         return "fail"
 
     tried.append(pos)
     actions.tap(*pos)
-    log.log("点咨询入口「%s」(%d,%d)" % ((cand.text or "")[:8], pos[0], pos[1]),
+    log.log("点击咨询入口「%s」(%d,%d)" % ((cand.text or "")[:8], pos[0], pos[1]),
             page=PAGE, act="open")
     time.sleep(1.2)
     # 点完不猜落到哪一页，交给下一帧重新认（页面插件的铁律）。

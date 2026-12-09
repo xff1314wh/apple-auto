@@ -13,10 +13,10 @@ def match(frame, ad):
 
 def act(frame, ad):
     if ad["consult_done"]:
-        log.log("咨询已经发过，本页不再发第二句", page=PAGE, act="skip")
+        log.log("咨询已发送，本页跳过", page=PAGE, act="skip")
         return "done"
     if ad["sent"] >= MAX_SEND:
-        log.log("已发 %d 句（上限），不再发" % ad["sent"], page=PAGE, act="skip", tag="WARN")
+        log.log("已发送 %d 句（达上限）" % ad["sent"], page=PAGE, act="skip", tag="WARN")
         ad["consult_done"] = True
         return "done"
 
@@ -25,5 +25,5 @@ def act(frame, ad):
         ad["sent"] += 1
         ad["consult_done"] = True
         return "done"
-    log.log("话术没发出去", page=PAGE, act="send", tag="WARN")
+    log.log("消息未发出", page=PAGE, act="send", tag="WARN")
     return "fail"

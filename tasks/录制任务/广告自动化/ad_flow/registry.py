@@ -63,7 +63,7 @@ def match(frame, ad):
             if mod.match(frame, ad):
                 return mod
         except Exception as exc:                  # 单个页面的判定出错不该拖垮整轮
-            log.log("%s.match 抛异常：%s" % (name, exc), page="registry", act=name, tag="ERR")
+            log.log("页面 %s 判定异常：%s" % (name, exc), page="registry", act=name, tag="ERR")
             ad["errors"].append("%s.match:%s" % (name, exc))
     return _MODULES["unknown"]
 

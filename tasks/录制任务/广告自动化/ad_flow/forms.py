@@ -465,7 +465,7 @@ def _force_phone(fields):
                     and _classify_field(x["placeholder"]) == "phone"):
                 v = (x["value"] or "").strip()
                 if v.isdigit() and len(v) == 11:
-                    log.log("电话已重填成完整号 %s****%s" % (v[:3], v[-4:]),
+                    log.log("手机号已补全 %s****%s" % (v[:3], v[-4:]),
                             page="form", act="force_phone")
                     return True
     return False
@@ -500,7 +500,7 @@ def _grant_location(nodes):
                   and (_is_allow(n["name"]) or _is_allow(n["value"]))), None)
     if agree is None:
         return False
-    log.log("定位授权浮层：点允许／同意", page="form", act="grant_location")
+    log.log("定位授权：点击允许", page="form", act="grant_location")
     actions.tap(*agree["center"])
     time.sleep(0.5)
     return True
@@ -585,7 +585,7 @@ def pick_select_first(max_levels=4, prefer=None):
         if row is None:
             return False
         pos = row.center
-    log.log("必选下拉：点开 %s" % (tuple(int(v) for v in pos),), page="form", act="select")
+    log.log("下拉选项：展开 %s" % (tuple(int(v) for v in pos),), page="form", act="select")
     actions.tap(*pos)
     time.sleep(0.5)
 
@@ -615,7 +615,7 @@ def pick_select_first(max_levels=4, prefer=None):
             break
         opt = _pick_panel_option(items, used, prefer, rnd=(lv < _RANDOM_LEVELS))
         if opt is not None:
-            log.log("下拉第 %d 级选「%s」%s" % (lv + 1, opt.text, tuple(int(v) for v in opt.center)),
+            log.log("下拉第 %d 级：选择「%s」%s" % (lv + 1, opt.text, tuple(int(v) for v in opt.center)),
                     page="form", act="select")
             used.add(tuple(int(v) for v in opt.center))
             actions.tap(*[int(v) for v in opt.center])
@@ -624,7 +624,7 @@ def pick_select_first(max_levels=4, prefer=None):
             first = _new_first(nodes, base)
             if first is None:
                 break
-            log.log("下拉第 %d 级选「%s」(source 兜底)" % (lv + 1, first["name"]),
+            log.log("下拉第 %d 级：选择「%s」（节点兜底）" % (lv + 1, first["name"]),
                     page="form", act="select")
             used.add(tuple(int(v) for v in first["center"]))
             actions.tap(*first["center"])
@@ -956,17 +956,17 @@ def close_keyboard():
     """
     kind = pops.dismiss(collect.shot_items())
     if kind:
-        log.log("收键盘前先点掉弹窗：%s" % kind, page="form", act="pop")
+        log.log("收起键盘前关闭弹窗「%s」" % kind, page="form", act="pop")
         time.sleep(0.5)
     btn = _kb_done()
     if btn is not None:
         c = _center_of(btn)
         actions.tap(*c)
-        log.log("点键盘「完成」收键盘 %s" % (tuple(int(v) for v in c),),
+        log.log("点击键盘「完成」%s" % (tuple(int(v) for v in c),),
                 page="form", act="hide_kb")
     else:
         actions.tap(*_KB_HIDE_PT)
-        log.log("没找到键盘「完成」，点顶部导航栏收键盘 %s" % (_KB_HIDE_PT,),
+        log.log("未找到键盘「完成」，点击顶部收起 %s" % (_KB_HIDE_PT,),
                 page="form", act="hide_kb")
     time.sleep(1.0)
     for _ in range(2):                    # OCR 验，别信 /wda/keyboard/shown
@@ -977,7 +977,7 @@ def close_keyboard():
     # 不能用 actions.keyboard_shown()：标准 WDA 没有 /wda/keyboard/shown，
     # 它恒返 False，日志写着「已收起」而键盘还占着下半屏
     ok = not keyboard_open()
-    log.log("键盘已收起" if ok else "键盘收不起来", page="form", act="hide_kb",
+    log.log("键盘已收起" if ok else "键盘未收起", page="form", act="hide_kb",
             tag="OK" if ok else "WARN")
     return ok
 
@@ -1131,7 +1131,7 @@ def do_form(ad=None):
         used_fields.add(_norm(f["title"]))
         actions.tap(*c["center"])
         filled.append("%s=%s" % (f["title"], c["label"]))
-        log.log("选「%s」（%s）" % (c["label"], f["title"]), page="form", act="pick")
+        log.log("选择「%s」（%s）" % (c["label"], f["title"]), page="form", act="pick")
         time.sleep(0.3)
 
     def fill_input(f):
@@ -1147,7 +1147,7 @@ def do_form(ad=None):
         typed = True
         if f["kind"] == "phone":
             phone_done = True
-        log.log("%s 填 %s" % (f["title"], f["kind"]), page="form", act="fill")
+        log.log("填写 %s：%s" % (f["title"], f["kind"]), page="form", act="fill")
 
     def missing_required(st):
         """当前屏还没选的必填单选；手机号另由 phone_done 卡。city 已选下拉跳过。"""
@@ -1165,10 +1165,10 @@ def do_form(ad=None):
     deadline = time.time() + FORM_TIMEOUT
     for screen in range(MAX_FORM_SCREEN + 1):
         # 表单是广告主的私有页面，字段/必填规则常年变，滑不动、找不到提交钮、
-        # 键盘收不起来都会在这里干耗。30 秒拿不下就放手，让引擎退回去换下一条，
+        # 键盘未收起都会在这里干耗。30 秒拿不下就放手，让引擎退回去换下一条，
         # 别等 6 屏 × 250pt 全滑完才认输（真机上耗过 40 多秒还没交出去）。
         if time.time() > deadline:
-            log.log("表单 %d 秒没交成，直接退回去" % FORM_TIMEOUT,
+            log.log("表单 %d 秒未提交，返回" % FORM_TIMEOUT,
                     page="form", act="submit", tag="WARN")
             return {"ok": False, "reason": "timeout", "filled": filled}
         nodes = collect.nodes()
@@ -1179,7 +1179,7 @@ def do_form(ad=None):
         # _grant_location 只扒节点永远认不出（真机「号码打完后弹定位」就卡在这）
         kind = pops.dismiss(items, nodes)
         if kind:
-            log.log("表单页弹窗：%s 已点掉" % kind, page="form", act="pop")
+            log.log("关闭表单页弹窗「%s」" % kind, page="form", act="pop")
             time.sleep(0.5)
             nodes, items = collect.nodes(), collect.shot_items()
         st = scan(nodes, items)
@@ -1212,21 +1212,21 @@ def do_form(ad=None):
             if not miss and phone_done:
                 pos = sub["center"] if isinstance(sub, dict) else sub.center
                 actions.tap(*pos)
-                log.log("点提交 %s，直接返回" % (tuple(int(v) for v in pos),),
+                log.log("点击提交 %s" % (tuple(int(v) for v in pos),),
                         page="form", act="submit", tag="OK")
                 time.sleep(0.4)
                 return {"ok": True, "reason": "submitted", "filled": filled}
-            log.log("提交钮在但缺：%s" % ("、".join(miss) or "手机号"),
+            log.log("提交按钮存在，缺少必填项：%s" % ("、".join(miss) or "手机号"),
                     page="form", act="submit", tag="WARN")
         elif scrolled == 0:
             # 只在第一次说一句。连滑两次各喊一遍，真机上就是四条一模一样的行
-            log.log("没看到提交钮，往下滑找", page="form", act="submit", tag="WARN")
+            log.log("未找到提交按钮，向下滑动查找", page="form", act="submit", tag="WARN")
 
         if screen < MAX_FORM_SCREEN:
             if scrolled >= FORM_SCROLL_MAX:
                 # 两次 250pt 已经够翻完任何正常留资表单。再滑只会把提交钮顶到
                 # 屏幕上方，每多一屏白烧 0.5s 采帧 + OCR（真机滑了 4 次才认输）。
-                log.log("滑了 %d 次还是没有提交钮，不再往下滑" % scrolled,
+                log.log("滑动 %d 次未找到提交按钮，停止" % scrolled,
                         page="form", act="submit", tag="WARN")
                 break
             if sig == prev_sig:
@@ -1234,7 +1234,7 @@ def do_form(ad=None):
                 if stalled >= 3:      # 一次只滑 250pt，同一批字段可能连滑两次才翻过去
                     # 滑不动了还找不到提交钮：多半是前面几屏把它顶到屏幕上方去了
                     # （三屏 750pt）。往回捞一把再判一次，捞不到才认输
-                    log.log("滑不动了，往回捞一次提交钮", page="form", act="submit")
+                    log.log("已到底部，回滚查找提交按钮", page="form", act="submit")
                     actions.swipe(207, 320, 207, 320 + SCROLL_DY * 2, 0.3)
                     time.sleep(0.4)
                     nodes, items = collect.nodes(), collect.shot_items()

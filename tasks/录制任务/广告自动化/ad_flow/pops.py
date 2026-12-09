@@ -342,13 +342,13 @@ def dismiss(items, nodes=None, skip=()):
         m = RESUME_SEC.search(_text_of(items))
         wait = int(m.group(1)) if m else RESUME_FALLBACK
         wait = max(1, min(wait, 40))
-        log.log("「再看%d秒」：先点「继续观看」，再等 %d 秒" % (wait, wait),
+        log.log("「再看 %d 秒」：点击「继续观看」，等待 %d 秒" % (wait, wait),
                 page="pop", act="resume_wait")
         sent = actions.tap(hit["x"], hit["y"])
         if not sent:
             # tap 被 guard 静默拦掉时返回 False，日志上看不出区别：
             # 分不清「没点出去」和「点出去了但页面没反应」，真机上两种都见过
-            log.log("弹窗「%s」那一下没发出去（前台不是目标 App 或 WDA 掉线）"
+            log.log("弹窗「%s」点击未送达（前台异常或 WDA 断开）"
                     % hit["kind"], page="pop", act="tap", tag="ERR")
         actions.sleep(_TAP_GAP)
         actions.sleep(wait)
@@ -358,10 +358,10 @@ def dismiss(items, nodes=None, skip=()):
         # 同一个弹窗连点只留第一行。后面引擎会补一句「点了 N 次页面没变」，
         # 那一句才是结论，前面每帧喊一遍纯属刷屏。
         if hit["kind"] == "next_ad":
-            log.log("点「%s」接下一条广告 (%d,%d)"
+            log.log("点击「%s」，切换下一条 (%d,%d)"
                     % ((hit["label"] or "")[:8], hit["x"], hit["y"]))
         else:
-            log.log("弹窗「%s」→ 点「%s」(%d,%d)"
+            log.log("弹窗「%s」：点击「%s」(%d,%d)"
                     % (hit["kind"], (hit["label"] or "")[:10], hit["x"], hit["y"]))
         _LAST_TAP[0] = key
     actions.tap(hit["x"], hit["y"])

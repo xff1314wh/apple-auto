@@ -47,7 +47,7 @@ def _key(card):
 def act(frame, ad):
     if ad["goods_taps"] >= GOODS_TAPS_MAX:
         # match 已经挡掉了，正常走不到这里
-        log.log("商品看够了，让后面的页面接手", page=PAGE, act="finish")
+        log.log("商品浏览完成", page=PAGE, act="finish")
         return "next"
 
     card = _pick(frame, ad)
@@ -69,11 +69,11 @@ def act(frame, ad):
     n = ad.get("goods_scrolls", 0)
     if GOODS_SCROLL and n < SCROLL_MAX and actions.swipe(207, 660, 207, 430, 0.25):
         ad["goods_scrolls"] = n + 1
-        log.log("这页没找到商品栏，下滑再看一眼（%d/%d）" % (n + 1, SCROLL_MAX),
+        log.log("未找到商品栏，下滑重试（%d/%d）" % (n + 1, SCROLL_MAX),
                 page=PAGE, act="scroll")
         time.sleep(0.4)
         return "advanced"
-    log.log("滑了 %d 屏还是没有商品栏，这页不是商品页，回播放页" % n,
+    log.log("滑动 %d 屏未找到商品栏，返回播放页" % n,
             page=PAGE, act="finish", tag="WARN")
     # done 交给引擎：倒计时没走完它会 recover 回播放页（页面自己不许调 recover）
     return "done"

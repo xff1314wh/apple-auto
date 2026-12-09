@@ -19,12 +19,12 @@ def act(frame, ad):
     btn = hit(frame["items"], _BACK)
     if btn is not None:
         actions.tap(*btn.center)
-        log.log("登录页点「%s」退出" % (btn.text or "")[:8], page=PAGE, act="back")
+        log.log("登录页：点击「%s」退出" % (btn.text or "")[:8], page=PAGE, act="back")
         time.sleep(0.4)
         return "advanced"
     if actions.tap(*coords.get("ks_back")):
-        log.log("登录页没找到取消，点左上返回", page=PAGE, act="back")
+        log.log("登录页未找到「取消」，点击左上返回", page=PAGE, act="back")
         time.sleep(0.4)
         return "advanced"
-    log.log("登录页退不出去", page=PAGE, act="back", tag="WARN")
+    log.log("登录页无法退出", page=PAGE, act="back", tag="WARN")
     return "fail"

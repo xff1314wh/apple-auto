@@ -68,11 +68,11 @@ def watch_new_capsule(before="", timeout=NEW_CAPSULE_TIMEOUT):
     while time.time() - t0 < timeout:
         frame = collect.frame()
         if _new_capsule(frame["items"], before):
-            log.log("换条成功：新胶囊「%s」" % _cap_text(frame["items"])[:18],
+            log.log("切换成功：新胶囊「%s」" % _cap_text(frame["items"])[:18],
                     page=PAGE, act="verify", tag="OK")
             return True
         actions.sleep(POLL)
-    log.log("等 %.0fs 没等到新胶囊，换条未确认" % timeout,
+    log.log("等待 %.0f 秒未见新胶囊" % timeout,
             page=PAGE, act="verify", tag="WARN")
     return False
 
@@ -83,7 +83,7 @@ def _tap_capsule_x(items):
     if pos is None:
         return False
     actions.tap(*pos)
-    log.log("结算态：点胶囊 × %s" % (tuple(int(v) for v in pos),),
+    log.log("结算态：点击胶囊关闭按钮 %s" % (tuple(int(v) for v in pos),),
             page=PAGE, act="capsule_x")
     actions.sleep(TAP_WAIT)
     return True
@@ -94,13 +94,13 @@ def _enter_from_center(items):
     point = locate_welfare(items)
     if point is not None:
         actions.tap(*point)
-        log.log("任务中心出口：点任务行按钮 %s" % (point,), page=PAGE, act="center")
+        log.log("任务中心出口：点击任务行按钮 %s" % (point,), page=PAGE, act="center")
         actions.sleep(TAP_WAIT)
         return True
     btn = hit(items, _CENTER_PICK)
     if btn is not None:
         actions.tap(*btn.center)
-        log.log("任务中心出口：点「%s」%s" % ((btn.text or "")[:10], btn.center),
+        log.log("任务中心出口：点击「%s」%s" % ((btn.text or "")[:10], btn.center),
                 page=PAGE, act="center")
         actions.sleep(TAP_WAIT)
         return True
@@ -125,7 +125,7 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
     # 起点先记一次胶囊文案，用来判断"后来看到的是不是新胶囊"
     start = collect.frame()
     before = _cap_text(start["items"], start.get("data"))
-    log.log("换条开始，当前胶囊「%s」" % (before[:18] or "无"), page=PAGE, act="start")
+    log.log("开始切换，当前胶囊「%s」" % (before[:18] or "无"), page=PAGE, act="start")
 
     # 起点本身就是结算浮层：直接走 E1 后半段，省一次点击
     k = pops.dismiss(start["items"], start["nodes"])
@@ -138,7 +138,7 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
         items = frame["items"]
 
         if _new_capsule(items, before):
-            log.log("换条成功：新胶囊「%s」" % _cap_text(items)[:18],
+            log.log("切换成功：新胶囊「%s」" % _cap_text(items)[:18],
                     page=PAGE, act="verify", tag="OK")
             return True, "capsule"
 
@@ -147,7 +147,7 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
         k = pops.dismiss(items)
         if k == "next_ad":
             saw_overlay = True
-            log.log("E1：点「领取奖励」接下一条", page=PAGE, act="overlay")
+            log.log("点击「领取奖励」，切换下一条", page=PAGE, act="overlay")
             actions.sleep(TAP_WAIT)
             continue
         if k:
@@ -158,11 +158,11 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
         if center_state(items, []) != "none":
             if center_tried:
                 # 已经点过一次任务按钮还没进广告：这轮没有可换的任务了
-                log.log("任务中心点了没反应，判没有下一条", page=PAGE, act="center", tag="WARN")
+                log.log("任务中心无响应，判定无下一条", page=PAGE, act="center", tag="WARN")
                 return False, "center_stuck"
             center_tried = True
             if not _enter_from_center(items):
-                log.log("任务中心读不到领任务按钮", page=PAGE, act="center", tag="WARN")
+                log.log("任务中心未读到领任务按钮", page=PAGE, act="center", tag="WARN")
                 return False, "center_empty"
             continue
 
@@ -171,7 +171,7 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
         counting = cap is not None and _capsule_pending(cap.text or "")
         if _countdown_done(items) or (cap is not None and not counting):
             if not _tap_capsule_x(items):
-                log.log("结算态但读不到胶囊位置", page=PAGE, act="capsule_x", tag="ERR")
+                log.log("结算态但未读到胶囊位置", page=PAGE, act="capsule_x", tag="ERR")
                 return False, "no_capsule_pos"
             continue
 
@@ -179,7 +179,7 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
         if counting:
             sec = player._seconds(items)
             wait = min(sec if sec else 5, 8.0)
-            log.log("这条还在倒计时（剩 %s），等 %ss" % (sec, wait), page=PAGE, act="wait")
+            log.log("本条仍在倒计时（剩 %s 秒），等待 %s 秒" % (sec, wait), page=PAGE, act="wait")
             actions.sleep(wait)
             continue
 
@@ -189,10 +189,10 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
             actions.sleep(0.6)
             saw_overlay = False
             continue
-        log.log("不在播放页，先回播放页再换条", page=PAGE, act="recover")
+        log.log("非播放页，先返回播放页", page=PAGE, act="recover")
         if not recover.recover("player", bundle=bundle):
             return False, "recover_failed"
         continue
 
-    log.log("换条超时（%.0fs）" % timeout, page=PAGE, act="timeout", tag="ERR")
+    log.log("切换超时（%.0f 秒）" % timeout, page=PAGE, act="timeout", tag="ERR")
     return False, "timeout"

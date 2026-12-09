@@ -32,7 +32,7 @@ def act(frame, ad):
     btn = hit(frame["items"], _EXIT)
     if btn is not None:
         actions.tap(*btn.center)
-        log.log("点「退出直播」%s" % (tuple(int(v) for v in btn.center),))
+        log.log("点击「退出直播」%s" % (tuple(int(v) for v in btn.center),))
         time.sleep(0.5)
         return "advanced"
 
@@ -40,7 +40,7 @@ def act(frame, ad):
     _slot_try[0] += 1
     pos = coords.get(key)
     actions.tap(*pos)
-    log.log("读不到「退出直播」，点关闭位 %s(%s) 第 %d 次"
+    log.log("未读到「退出直播」，点击关闭位 %s(%s) 第 %d 次"
             % (key, pos, _slot_try[0]), page=PAGE, act="exit_x", tag="WARN")
     time.sleep(0.5)
     return "advanced"

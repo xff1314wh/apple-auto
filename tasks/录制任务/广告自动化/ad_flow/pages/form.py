@@ -16,20 +16,20 @@ def act(frame, ad):
     # 让引擎用全套手段退回去。再报 fail 会累计到 n=2 触发 no_player，
     # 那条路是给「页面栈烂掉」准备的，表单页不该走。
     if ad.get("form_done"):
-        log.log("表单这页已处理过，退回播放页", page=PAGE, act="done")
+        log.log("表单已处理，返回播放页", page=PAGE, act="done")
         return "done"
     if ad.get("form_tried"):
-        log.log("表单已试过一次，不再重填", page=PAGE, act="fail", tag="WARN")
+        log.log("表单已尝试，不再重填", page=PAGE, act="fail", tag="WARN")
         return "fail"
     ad["form_tried"] = True
     r = forms.do_form(ad)
     if r.get("ok"):
         ad["form_done"] = True
-        log.log("表单提交成功（reason=%s）" % r.get("reason"), page=PAGE, act="done", tag="OK")
+        log.log("表单提交成功（%s）" % r.get("reason"), page=PAGE, act="done", tag="OK")
         return "done"
     if r.get("reason") == "timeout":
         ad["form_done"] = True
-        log.log("表单超时放弃，退回播放页", page=PAGE, act="done", tag="WARN")
+        log.log("表单超时，返回播放页", page=PAGE, act="done", tag="WARN")
         return "done"
-    log.log("表单没交成（reason=%s）" % r.get("reason"), page=PAGE, act="fail", tag="WARN")
+    log.log("表单未提交（%s）" % r.get("reason"), page=PAGE, act="fail", tag="WARN")
     return "fail"

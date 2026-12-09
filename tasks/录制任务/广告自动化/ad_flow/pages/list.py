@@ -24,7 +24,7 @@ def act(frame, ad):
     item = hit(frame["items"], _ITEM)
     if item is not None:
         actions.tap(*item.center)
-        log.log("列表里点「%s」进会话" % (item.text or "")[:8], page=PAGE, act="open")
+        log.log("列表页：点击「%s」进入会话" % (item.text or "")[:8], page=PAGE, act="open")
         time.sleep(0.9)
         return "advanced"
 
@@ -33,9 +33,9 @@ def act(frame, ad):
         if btn is not None and ad["scroll"] < 2:
             ad["scroll"] += 1
             actions.tap(*btn.center)
-            log.log("列表是空的，点刷新 %d/2" % ad["scroll"], page=PAGE, act="refresh")
+            log.log("列表为空，刷新 %d/2" % ad["scroll"], page=PAGE, act="refresh")
             time.sleep(0.9)
             return "advanced"
 
-    log.log("列表页没有可点的会话项", page=PAGE, act="idle", tag="WARN")
+    log.log("列表页无可点会话项", page=PAGE, act="idle", tag="WARN")
     return "fail"

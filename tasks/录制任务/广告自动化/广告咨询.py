@@ -86,12 +86,12 @@ def ensure_unlocked():
     except Exception:
         pass
     pin = _unlock_pin()
-    log.log("手机处于锁屏" + ("，自动解锁" if pin else "（没有锁屏密码配置，只点亮屏幕）"),
+    log.log("设备已锁屏" + ("，自动解锁" if pin else "，仅点亮屏幕"),
             page="main", act="unlock")
     try:
         quick.wake()
     except Exception as e:
-        log.log("点亮失败：%s" % type(e).__name__, page="main", act="unlock", tag="WARN")
+        log.log("点亮屏幕失败：%s" % type(e).__name__, page="main", act="unlock", tag="WARN")
     time.sleep(1.0)
     try:
         if quick.is_locked() is False:
@@ -110,7 +110,7 @@ def ensure_unlocked():
     except Exception:
         return True
     log.log("解锁未确认：%s" % str(r)[:80], page="main", act="unlock", tag="ERR")
-    log.log("手机锁着，后面所有页面判定都会失败：请设 UNLOCK_PIN 或写 data/unlock.json",
+    log.log("设备仍锁屏，页面判定将失败：请配置 UNLOCK_PIN 或 data/unlock.json",
             page="main", act="unlock", tag="ERR")
     return False
 
@@ -118,7 +118,7 @@ def ensure_unlocked():
 # ============ 起点页 ============
 def prepare():
     """冷启动 → 归位任务中心；已在位直接返回，可重复调用。"""
-    log.log("准备起始页：任务中心（%s）" % TASK_BUNDLE, page="main", act="prepare")
+    log.log("初始化起始页：任务中心", page="main", act="prepare")
     quick.ensure_session()
     ensure_unlocked()
     quick.open_app(TASK_BUNDLE, clean=CLEAN_START)
@@ -140,13 +140,13 @@ def prepare():
                       if ("做任务" in (it.text or "") or "兑好礼" in (it.text or ""))
                       and len((it.text or "").strip()) <= 10), None)
         if entry is not None:
-            log.log("第 %d 次进任务中心：点「%s」%s"
-                    % (i, (entry.text or "")[:10], entry.center),
+            log.log("进入任务中心（第 %d 次）：点击「%s」"
+                    % (i, (entry.text or "")[:10]),
                     page="main", act="prepare")
             actions.tap(*entry.center)
         else:
             pos = coords.get("center_red_ball")
-            log.log("第 %d 次进任务中心：点红包球 %s" % (i, pos), page="main", act="prepare")
+            log.log("进入任务中心（第 %d 次）：点击红包球" % i, page="main", act="prepare")
             actions.tap(*pos)
         time.sleep(1.2)                    # H5 活动页加载
 
@@ -154,7 +154,7 @@ def prepare():
     if _is_center(frame["items"], frame["nodes"]):
         log.log("已在任务中心", page="main", act="prepare", tag="OK")
         return True
-    log.log("归位未确认，按当前页面继续", page="main", act="prepare", tag="WARN")
+    log.log("起始页未确认，按当前页面继续", page="main", act="prepare", tag="WARN")
     return False
 
 
@@ -168,24 +168,24 @@ def hard_recover(reason=""):
     """
     global CLEAN_START, prepare
     saved = CLEAN_START
-    log.log("兜底归位：先不清后台试一次（%s）" % (reason or "原因不明"), tag="WARN")
+    log.log("恢复（%s）：尝试软归位" % (reason or "原因不明"), tag="WARN")
     CLEAN_START = False
     try:
         if prepare():
-            log.log("没杀进程就归位了，接着做下一条", page="main", act="recover", tag="OK")
+            log.log("软归位成功，继续下一条", page="main", act="recover", tag="OK")
             return True
     except Exception:
         pass
     finally:
         CLEAN_START = saved
-    log.log("归位失败，清后台重拉：重新打开快手（%s）" % (reason or "原因不明"),
+    log.log("软归位失败，重启 App（%s）" % (reason or "原因不明"),
             tag="ERR")
     saved = CLEAN_START
     CLEAN_START = True
     try:
         return prepare()
     except Exception as e:
-        log.log("重拉失败：%s: %s" % (type(e).__name__, str(e)[:70]),
+        log.log("重启失败：%s: %s" % (type(e).__name__, str(e)[:70]),
                 page="main", act="recover", tag="ERR")
         return False
     finally:
@@ -203,9 +203,9 @@ def run_ad(round_no):
     actions.set_target(TASK_BUNDLE)
     if not actions.guard(force=True):
         if not actions.bundle():
-            log.log("取不到前台 App：WDA / 设备掉线，本轮中止", page="main", act="round", tag="ERR")
+            log.log("无法读取前台 App，结束本轮", page="main", act="round", tag="ERR")
             return "offline"
-        log.log("目标 App 切不回来，本轮跳过", page="main", act="round", tag="ERR")
+        log.log("无法切回目标 App，跳过本轮", page="main", act="round", tag="ERR")
         return "timeout"
 
     r = engine.run_ad(TASK_BUNDLE, round_no)
@@ -279,7 +279,7 @@ def main():
     # 前台已经停在快手系某个 App 时跟随它，别把用户从快手切到极速版
     cur_app = quick.active_bundle()
     if cur_app in KUAISHOU_BUNDLES and cur_app != TASK_BUNDLE:
-        log.log("当前前台是 %s，跟随它（参数给的是 %s）" % (cur_app, TASK_BUNDLE),
+        log.log("前台为 %s，跟随（参数指定 %s）" % (cur_app, TASK_BUNDLE),
                 page="main", act="follow")
         TASK_BUNDLE = cur_app
 
@@ -343,7 +343,7 @@ def main():
         if recover.recover("center", bundle=TASK_BUNDLE):
             log.log("收尾完成，已回到任务中心", page="main", act="stop", tag="OK")
         else:
-            log.log("收尾未回到任务中心，已尝试切回快手", page="main", act="stop", tag="WARN")
+            log.log("收尾未到达任务中心，已尝试切回", page="main", act="stop", tag="WARN")
 
 
 if __name__ == "__main__":

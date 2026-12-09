@@ -14,5 +14,5 @@ def match(frame, ad):
 def act(frame, ad):
     if common.close_appstore(frame["items"]):
         return "advanced"
-    log.log("App Store 页退不掉", page=PAGE, act="close", tag="WARN")
+    log.log("App Store 页无法退出", page=PAGE, act="close", tag="WARN")
     return "fail"

@@ -101,7 +101,7 @@ def act(frame, ad):
         if btn is not None:
             ad["detail_clicked"] = True
             actions.tap(*btn.center)
-            log.log("点「%s」进详情，下一帧重新认页给对应操作" % (btn.text or "")[:10])
+            log.log("点击「%s」进入详情，重新识别页面" % (btn.text or "")[:10])
 
             # 「点击并浏览15秒」这种，点了就跳到淘宝/天猫，要在它规定的秒数里待够，
             # 不待够拿不到这条的奖励。等完自己切回快手，回来继续倒计时。
@@ -109,12 +109,12 @@ def act(frame, ad):
             if m:
                 dwell = int(m.group(1))
                 time.sleep(1.0)                       # 等跳转提示出来
-                log.log("去别的 App 浏览 %d 秒，等够再切回" % dwell)
+                log.log("跳转其他 App 浏览 %d 秒" % dwell)
                 # 这段只能纯等。等待里一旦去点弹窗，actions.tap 出门前会校验前台，
                 # 一发现前台是京东/淘宝就把人拉回快手，15 秒实际只待了几秒（真机踩过）。
                 time.sleep(dwell)
                 actions.activate(actions.target())
-                log.log("浏览够 %d 秒，已切回快手" % dwell)
+                log.log("浏览结束，已返回快手" % dwell)
                 time.sleep(0.6)
                 ad["left_dirty"] = True
                 return "advanced"
@@ -163,17 +163,17 @@ def act(frame, ad):
                 if cap is not None:
                     ad["capsule_last"] = cap.text or ""
                 actions.tap(*pos)
-                log.log("已成功领取，点胶囊 × 接下一条")
+                log.log("已领取，点击胶囊关闭按钮切换下一条")
                 time.sleep(1.0)
                 return "advanced"
-            log.log("结算态没有 × 可点，交给换条状态机")
+            log.log("结算态无关闭按钮，切换下一条")
             return "done"
 
         # 15s 兜底只在：点过详情、且已经在播放页读到过一轮秒数之后。
         # 刚回退 / 跳详情回来（left_dirty=True）胶囊还没渲染出来，先短等一帧
         # 重判，不一上来就干等 15 秒。
         if ad.get("detail_clicked") and not ad.get("left_dirty"):
-            log.log("点过详情后胶囊读不出秒数，按 %ds 兜底等" % SEC_FALLBACK)
+            log.log("胶囊倒计时不可读，等待 %d 秒" % SEC_FALLBACK)
             ad["left_dirty"] = True
             time.sleep(SEC_FALLBACK)
             return "next"
@@ -217,18 +217,18 @@ def _settle(ad, items):
         if cap is not None:
             ad["capsule_last"] = cap.text or ""
         actions.tap(*pos)
-        log.log("倒计时走完，点胶囊 × 接下一条")
+        log.log("倒计时结束，点击胶囊关闭按钮切换")
         time.sleep(0.8)
         return "advanced"
 
     btn = hit(items, NEXT)
     if btn is not None:
         actions.tap(*btn.center)
-        log.log("点「%s」接下一段" % (btn.text or "")[:8])
+        log.log("点击「%s」继续观看" % (btn.text or "")[:8])
         time.sleep(0.4)
         return "advanced"
 
-    log.log("倒计时归零，没东西可点，交给引擎收尾")
+    log.log("倒计时归零，无可点击项")
     return "done"
 
 
@@ -255,12 +255,12 @@ def _wait_countdown(ad, sec):
             # 胶囊被挡住或没了：不再自己猜，回引擎重判（引擎在 OCR 判不出时才拉 source）
             return "next"
         if now <= 1:
-            log.log("倒计时走完")
+            log.log("倒计时结束")
             return _settle(ad, items)
         if now == left:
             same += 1
             if same >= 2:
-                log.log("胶囊一直停在 %ds 不动，不是倒计时，按播完处置" % now)
+                log.log("胶囊计时停在 %d 秒，判定播放结束" % now)
                 return _settle(ad, items)
         else:
             same = 0
@@ -268,6 +268,6 @@ def _wait_countdown(ad, sec):
         extra = _more_seconds(items)
         if extra:
             end = max(end, time.time() + min(extra, MAX_WAIT))
-            log.log("提示要再看 %d 秒，接着等" % extra)
-    log.log("等满 %ds 也没归零，不再干等" % min(sec, MAX_WAIT))
+            log.log("提示再看 %d 秒，继续等待" % extra)
+    log.log("等待 %d 秒仍未归零，停止等待" % min(sec, MAX_WAIT))
     return _settle(ad, items or collect.shot_items())

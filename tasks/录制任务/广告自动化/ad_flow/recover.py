@@ -70,7 +70,7 @@ def _back_to_app(bundle):
     actions.open_app(bundle)
     time.sleep(1.2)        # 重新拉起 App 后等它起稳（原来 1.6）
     ok = actions.bundle() == bundle
-    log.log("目标 App 不在前台，已重新拉起" if ok else "重新拉起失败",
+    log.log("目标 App 不在前台，已重新打开" if ok else "重新打开失败",
             page=PAGE, act="back_to_app", tag="OK" if ok else "ERR")
     return ok
 
@@ -81,7 +81,7 @@ def _dismiss_leave_by_nodes(nodes):
         name = n["name"] or ""
         if n["type"] == "XCUIElementTypeButton" and any(w in name for w in _LEAVE_CONFIRM):
             actions.tap(*n["center"])
-            log.log("挽留卡点「%s」继续退出" % name, page=PAGE, act="leave")
+            log.log("挽留层：点击「%s」继续退出" % name, page=PAGE, act="leave")
             time.sleep(0.2)
             return True
     return False
@@ -96,7 +96,7 @@ def _confirm_quit_by_nodes(nodes):
         name = (n["name"] or "").replace(" ", "").strip()
         if n["type"] == "XCUIElementTypeButton" and name in _QUIT_WORDS:
             actions.tap(*n["center"])
-            log.log("退出确认弹窗：点「%s」" % name, page=PAGE, act="quit")
+            log.log("退出确认：点击「%s」" % name, page=PAGE, act="quit")
             time.sleep(0.3)
             return True
     return False
@@ -116,7 +116,7 @@ def recover(target="player", *, max_layers=8, bundle=None,
     if target not in ("player", "center"):
         raise ValueError("target 只能是 player / center，收到 %r" % target)
     if not _back_to_app(bundle):
-        log.log("切不回目标 App，放弃返回", page=PAGE, act="start", tag="ERR")
+        log.log("无法切回目标 App，停止返回", page=PAGE, act="start", tag="ERR")
         return False
 
     tried = set()
@@ -134,12 +134,12 @@ def recover(target="player", *, max_layers=8, bundle=None,
             continue
 
         if _reached(target, items):
-            log.log("已到达 %s，停止返回" % target, page=PAGE, act="done", tag="OK")
+            log.log("已到达 %s" % target, page=PAGE, act="done", tag="OK")
             return True
 
         zone = collect.zone_text(shot)
         if _reached(target, items, zone):
-            log.log("顶部胶囊在（%s），已到达 %s" % (zone[:16], target),
+            log.log("已到达 %s（顶部胶囊在）" % (zone[:16], target),
                     page=PAGE, act="done", tag="OK")
             return True
 
@@ -157,8 +157,8 @@ def recover(target="player", *, max_layers=8, bundle=None,
         # 手段只留真正的「返回」。胶囊 × 不在这里：
         # 倒计时没走完点它弹「再看N秒」挽留层，走完点它弹「再看1个」接了下一条，
         # 它不是退出手段，是切条手段，混进回退只会越退越深（真机踩过）。
-        acts = [("h5x", coords.get("h5_close"), "H5 容器 × 关整页"),
-                ("corner", coords.get("h5_back"), "左上返回箭头"),
+        acts = [("h5x", coords.get("h5_close"), "点击 H5 关闭按钮"),
+                ("corner", coords.get("h5_back"), "点击左上返回"),
                 ("gesture", None, "右缘右滑返回")]
         if means is not None:
             acts = [a for a in acts if a[0] in means]
@@ -181,7 +181,7 @@ def recover(target="player", *, max_layers=8, bundle=None,
             continue
 
         if src_used >= 2:
-            log.log("固定手段试完，页面仍没动，停止空点", page=PAGE, act="give_up", tag="ERR")
+            log.log("返回方式已用尽，页面无变化", page=PAGE, act="give_up", tag="ERR")
             return False
         src_used += 1
         nodes = collect.nodes()
@@ -199,7 +199,7 @@ def recover(target="player", *, max_layers=8, bundle=None,
                 actions.tap(*(btn.center if btn is not None else coords.get("h5_back")))
                 time.sleep(0.5)
                 continue
-            log.log("source 里有顶部胶囊，已在播放页", page=PAGE, act="source", tag="OK")
+            log.log("已到达播放页（页面节点含胶囊）", page=PAGE, act="source", tag="OK")
             return True
         if _dismiss_leave_by_nodes(nodes):
             continue
@@ -217,7 +217,7 @@ def recover(target="player", *, max_layers=8, bundle=None,
                      if any(w in (n["name"] or "").lower() for w in ("back", "返回"))), None)
         if back is None:
             back = next((n["center"] for n in navs if n["center"][0] <= 60), None)
-        for label, ctr in (("系统画廊「完成」", done), ("source 关闭按钮", close), ("source 返回箭头", back)):
+        for label, ctr in (("系统画廊「完成」", done), ("页面关闭按钮", close), ("页面返回按钮", back)):
             if ctr:
                 actions.tap(*[int(v) for v in ctr])
                 log.log("%s %s" % (label, tuple(int(v) for v in ctr)), page=PAGE, act="source")
@@ -234,19 +234,19 @@ def recover(target="player", *, max_layers=8, bundle=None,
                     entry = hit(items, ["做任务", "兑好礼"])
                     pos = entry.center if entry is not None else coords.get("center_red_ball")
                     actions.tap(*[int(v) for v in pos])
-                    log.log("点任务中心入口 %s" % (tuple(int(v) for v in pos),))
+                    log.log("点击任务中心入口 %s" % (tuple(int(v) for v in pos),))
                     time.sleep(1.6)                 # H5 任务中心要加载
                     continue
-                log.log("WebView 也没有返回按钮，停止空点", page=PAGE, act="give_up", tag="ERR")
+                log.log("页面无返回按钮，停止", page=PAGE, act="give_up", tag="ERR")
                 return False
             actions.tap(*[int(v) for v in btn.center])
-            log.log("点 WebView 返回/关闭文字按钮", page=PAGE, act="source")
+            log.log("点击页面返回按钮", page=PAGE, act="source")
             time.sleep(0.25)
 
     items = collect.shot_items()
     ok = _reached(target, items)
     if ok:
-        log.log("退回成功", tag="OK")
+        log.log("返回成功", tag="OK")
     else:
-        log.log("试了 %d 次也没退回去，先停手" % max_layers, tag="ERR")
+        log.log("返回失败（尝试 %d 次）" % max_layers, tag="ERR")
     return ok

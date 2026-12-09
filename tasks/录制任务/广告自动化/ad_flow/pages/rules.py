@@ -18,8 +18,8 @@ def act(frame, ad):
     btn = hit(frame["items"], _CLOSE)
     if btn is not None:
         actions.tap(*btn.center)
-        log.log("规则页点「%s」" % (btn.text or "")[:8], page=PAGE, act="close")
+        log.log("规则页：点击「%s」" % (btn.text or "")[:8], page=PAGE, act="close")
         time.sleep(0.4)
         return "advanced"
-    log.log("规则页没找到关闭按钮", page=PAGE, act="close", tag="WARN")
+    log.log("规则页未找到关闭按钮", page=PAGE, act="close", tag="WARN")
     return "fail"

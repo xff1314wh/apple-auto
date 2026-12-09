@@ -52,7 +52,7 @@ def bundle():
         try:
             bid = quick.active_bundle() or ""
         except Exception as exc:                 # WDA 抖一下就返回空，交给上层重试
-            log.log("读前台 bundle 失败：%s" % exc, page="guard", act="bundle", tag="WARN")
+            log.log("读取前台 App 失败：%s" % exc, page="guard", act="bundle", tag="WARN")
             bid = ""
         if bid:
             return bid
@@ -84,7 +84,7 @@ def guard(force=False):
 
     cur = bundle()
     if not cur:
-        log.log("取不到前台 App：WDA / 设备掉线，本次动作作废",
+        log.log("无法读取前台 App，取消本次动作",
                 page="guard", act="bundle", tag="ERR")
         _cache[0] = time.time()
         _cache[1] = False
@@ -92,16 +92,16 @@ def guard(force=False):
 
     ok = cur == want
     if not ok:
-        log.log("前台是 %s，不是 %s，切回" % (cur, want), page="guard", act="bundle", tag="WARN")
+        log.log("前台为 %s，切回 %s" % (cur, want), page="guard", act="bundle", tag="WARN")
         for i in range(2):
             activate(want)
             time.sleep(0.6)
             if bundle() == want:
                 ok = True
                 break
-            log.log("第 %d 次切回没成功" % (i + 1), page="guard", act="bundle", tag="WARN")
+            log.log("切回失败（第 %d 次）" % (i + 1), page="guard", act="bundle", tag="WARN")
         if not ok:
-            log.log("切不回来，本次动作丢弃", page="guard", act="bundle", tag="ERR")
+            log.log("无法切回，取消本次动作", page="guard", act="bundle", tag="ERR")
 
     _cache[0] = time.time()
     _cache[1] = ok
@@ -173,7 +173,7 @@ def fill_element(eid, text):
     try:
         quick.click(eid)
     except Exception as exc:
-        log.log("聚焦输入框失败（%s），直接打字" % exc, page="guard", act="fill", tag="WARN")
+        log.log("输入框聚焦失败（%s），直接输入" % exc, page="guard", act="fill", tag="WARN")
     quick.keys(text)
     _gap()
     return True
