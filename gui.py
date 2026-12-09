@@ -1233,11 +1233,11 @@ class App:
 
     def _ocr_label(self):
         """当前全局 OCR 设备的界面文案（存 cpu/gpu，显示 CPU/GPU）。"""
-        cur = self.globals.get("ocr_device", "cpu")
+        cur = self.globals.get("ocr_device", "service")
         for label, code in self.OCR_DEVICES.items():
             if code == cur:
                 return label
-        return "CPU"
+        return "共享服务"
 
     def _on_ocr_device(self, _evt=None):
         """切换全局 OCR 设备并立即落盘，下次启动任务时生效。"""
@@ -1784,7 +1784,7 @@ class App:
             self._save_params()
         self._log(f"\n>>> {op['group']} / {op['name']}", slot)
         self._log("    " + " ".join(str(c) for c in cmd[1:]), slot)
-        extra = {"OCR_DEVICE": self.globals.get("ocr_device", "cpu"),
+        extra = {"OCR_DEVICE": self.globals.get("ocr_device", "service"),
                  "OCR_SERVICE_PORT": str(ocr_service.PORT),
                  "OCR_SERVICE_FALLBACK": "gpu"}
         # 每台设备注入自己那套 WDA 端口 / UDID，子进程之间完全隔离
