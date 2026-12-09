@@ -251,7 +251,7 @@ def _hide_keyboard(settle=1.0):
                 page="form", act="hide_kb")
         actions.tap(*_KB_HIDE_PT)
         time.sleep(0.4)
-        if actions.keyboard_shown():
+        if keyboard_open():
             actions.tap(*_KB_HIDE_PT)
             time.sleep(0.4)
         return True
@@ -966,21 +966,54 @@ _KB_DONE_WORDS = ("完成", "done", "收起", "收起键盘")
 _KB_HIDE_PT = (207, 96)
 
 
-def _kb_done():
-    """键盘工具条「完成/Done/收起」：source 节点优先，抓不到再走 OCR 全等。
+# 键盘上会出现的动作键名，OCR 见到任意一个、且落在屏幕下半，就认为键盘还挂
+# 数字键盘每个键下面都印着 ABC/DEF…，一并当键盘特征：
+# 某些 App 的工具条把「完成」改成图标，只靠动作键名会认不出来
+_KB_MARKS = ("完成", "换行", "发送", "搜索", "done", "go", "next",
+             "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz")
 
-    OCR 必须全等，子串会命中「急需完成订单」这类正文长句。
+
+def keyboard_open():
+    """键盘是否还挂着：靠 OCR 判断，不用 /wda/keyboard/shown。
+
+    8101 那台标准 WDA 没有这个接口，keyboard_shown() 恒为 False。
+    后果是收键盘后永远记「已收起」，而键盘实际占着 592~896：
+    提交钮被盖住 → 每帧「本屏无提交钮」，滑动起点也压在键盘上。
     """
+    for it in collect.shot_items() or []:
+        t = (it.text or "").strip().strip("，。！？、,.:; ")
+        if it.center[1] < 520:
+            continue
+        if t.lower() in _KB_MARKS:
+            return True
+        if len(t) == 1 and t.isdigit():        # 数字键盘的 0-9
+            return True
+    return False
+
+
+def _kb_done():
+    """键盘工具条「完成/Done/收起」，返回 {"center": (...)}。
+
+    OCR 优先：WKWebView 的 accessory bar 在 source 里常常整条 toolbar 一个节点，
+    rect 宽 414、center 落在屏幕正中 (207,592)，照着点等于点空白 ——
+    点完输入框光标还在、键盘照旧（真机截图实测「完成」在 387,592）。
+    OCR 读到的 center 是文字真实位置，所以先用它。
+    """
+    for it in collect.shot_items() or []:
+        t = (it.text or "").strip().strip("，。！？、,.:; ")
+        if t.lower() in _KB_DONE_WORDS and it.center[1] > 380:
+            return {"center": it.center, "text": it.text}
     for n in collect.nodes() or []:
         if n.get("type") != "XCUIElementTypeButton":
             continue
         t = ((n.get("name") or "") + " " + (n.get("value") or "")).replace(" ", "")
-        if t.lower() in _KB_DONE_WORDS and n["center"][1] > 380:
-            return n
-    for it in collect.shot_items() or []:
-        t = (it.text or "").strip().strip("，。！？、,.:; ").lower()
-        if t in _KB_DONE_WORDS and it.center[1] > 380:
-            return it
+        if not (t.lower() in _KB_DONE_WORDS and n["center"][1] > 380):
+            continue
+        # 宽的就是整条工具条：按钮贴右端，别点中心
+        if float(n.get("w") or 0) > 200:
+            return {"center": (int(float(n["x"]) + float(n["w"]) - 40),
+                               int(n["center"][1])), "text": t}
+        return n
     return None
 
 
@@ -996,14 +1029,18 @@ def close_keyboard():
     """
     btn = _kb_done()
     if btn is not None:
-        actions.tap(*_center_of(btn))
-        log.log("点键盘「完成」收键盘", page="form", act="hide_kb")
+        c = _center_of(btn)
+        actions.tap(*c)
+        log.log("点键盘「完成」收键盘 %s" % (tuple(int(v) for v in c),),
+                page="form", act="hide_kb")
     else:
         actions.tap(*_KB_HIDE_PT)
         log.log("没找到键盘「完成」，点顶部导航栏收键盘 %s" % (_KB_HIDE_PT,),
                 page="form", act="hide_kb")
     time.sleep(1.0)
-    if actions.keyboard_shown():
+    for _ in range(2):                    # OCR 验，别信 /wda/keyboard/shown
+        if not keyboard_open():
+            break
         actions.tap(*_KB_HIDE_PT)
         time.sleep(1.0)
     ok = not actions.keyboard_shown()
