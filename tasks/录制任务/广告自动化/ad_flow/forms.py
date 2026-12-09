@@ -21,6 +21,7 @@ except Exception:
 
 from ad_flow import actions, coords, log
 from ad_flow import collect
+from ad_flow import pops
 from ad_page import hit, is_lead_form
 from ad_vocab import (
     AGREEMENT_WORDS, FIELD_NAME, FIELD_PHONE, FIELD_SKIP, FORM_SUBMIT_WORDS,
@@ -1022,11 +1023,16 @@ def _center_of(obj):
 
 
 def close_keyboard():
-    """收键盘：点键盘「完成」；source/OCR 都抓不到就点页面空白兜底。
+    """收键盘：先点掉压在上面的弹窗，再点「完成」，最后才兜底点空白。
 
-    不拿 keyboard_shown 当早退条件：封闭 H5 里该接口常返回 False，
-    照它早退就会跳过收键盘，键盘一直挂在页面上。
+    手机号打完后 H5 常在这一刻补一句授权/提示框（系统 alert）：
+    它盖住键盘工具条，不先点掉，「完成」就永远点在弹窗上，键盘一动不动。
+    系统 alert 不在 App 的 source 树里，只有 OCR 看得见，所以必须走 pops。
     """
+    kind = pops.dismiss(collect.shot_items())
+    if kind:
+        log.log("收键盘前先点掉弹窗：%s" % kind, page="form", act="pop")
+        time.sleep(0.5)
     btn = _kb_done()
     if btn is not None:
         c = _center_of(btn)
@@ -1043,7 +1049,9 @@ def close_keyboard():
             break
         actions.tap(*_KB_HIDE_PT)
         time.sleep(1.0)
-    ok = not actions.keyboard_shown()
+    # 不能用 actions.keyboard_shown()：标准 WDA 没有 /wda/keyboard/shown，
+    # 它恒返 False，日志写着「已收起」而键盘还占着下半屏
+    ok = not keyboard_open()
     log.log("键盘已收起" if ok else "键盘收不起来", page="form", act="hide_kb",
             tag="OK" if ok else "WARN")
     return ok
@@ -1227,6 +1235,13 @@ def do_form(ad=None):
         if not nodes and screen == 0:
             return {"ok": False, "reason": "no_source", "filled": filled}
         items = collect.shot_items()
+        # 任何浮层先点掉再扫：系统 alert 不在 App 的 source 树里，
+        # _grant_location 只扒节点永远认不出（真机「号码打完后弹定位」就卡在这）
+        kind = pops.dismiss(items, nodes)
+        if kind:
+            log.log("表单页弹窗：%s 已点掉" % kind, page="form", act="pop")
+            time.sleep(0.5)
+            nodes, items = collect.nodes(), collect.shot_items()
         st = scan(nodes, items)
         for f in st["fields"]:
             f["_nodes"] = nodes
