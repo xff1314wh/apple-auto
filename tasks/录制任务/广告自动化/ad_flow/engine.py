@@ -59,6 +59,8 @@ def new_ad(round_no):
         "next_n": 0,               # 同一个页面连着几步只会说"交回引擎"
         "next_at": None,            # 兜底页走到第几次（决定"浏览"还是"只返回"）
         "consult_tried": [],       # 已点过的咨询入口坐标（同一位置不点第二次）
+        "pop_n": {},               # 每个弹窗点了几次（点不动就止损）
+        "pop_skip": (),            # 点了两次还没灭的弹窗类型，后面不再点它
         "src_budget": 2,           # 还能拉几次 source
         "dirty": True,             # 页面在加载：下一帧先等渲染再采
     }
@@ -161,7 +163,8 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
             continue
 
         # ② 弹窗先清掉，清完重新采一帧再判页面，避免拿被遮挡的坐标去点
-        kind = pops.dismiss(frame["items"], frame["nodes"])
+        kind = pops.dismiss(frame["items"], frame["nodes"],
+                            skip=tuple(ad.get("pop_skip") or ()))
         if kind:
             if kind == "next_ad":
                 # 点了「领取奖励」= 已经接上下一条广告，人现在就在它的播放页上。
@@ -169,6 +172,17 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 ad["next_taken"] = True
                 log.log("已接下一条广告")
                 return {"ok": True, "reason": "finished", "ad": ad}
+            # 点了不验证是这个分支的老毛病：那一下要是没生效（坐标偏到按钮边缘、
+            # 被遮罩层挡住、H5 自己没响应），下一帧还是同一个弹窗，就会一路点到
+            # 步数用尽 —— 真机上「继续浏览」被连点 22 次，一条广告烧光。
+            # 所以同一个弹窗点两次还在原位，就把这个 kind 拉黑，让后面的规则
+            # （× / 返回箭头 / 冷启动归位）接手。
+            n = ad["pop_n"].get(kind, 0) + 1
+            ad["pop_n"][kind] = n
+            if n >= 2:
+                ad["pop_skip"] = tuple(ad.get("pop_skip") or ()) + (kind,)
+                log.log("「%s」点了 %d 次页面没变，这个按钮对它没用，换别的办法"
+                        % (kind, n), page="engine", act="pop", tag="WARN")
             # 点完弹窗页面往往在跳转：立刻采帧会读到半渲染画面，判错页后
             # 就会走回退，回退里再点一次胶囊 ×（真机踩过"点了两次胶囊"）。
             actions.sleep(0.4)
@@ -307,7 +321,8 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
     log.log("步数用尽（%d 步），先核对当前页面" % MAX_STEPS,
             page="engine", act="steps", tag="WARN")
     frame = collect.frame()
-    kind = pops.dismiss(frame["items"], frame["nodes"])
+    kind = pops.dismiss(frame["items"], frame["nodes"],
+                        skip=tuple(ad.get("pop_skip") or ()))
     if kind == "next_ad":
         ok, why = next_flow.to_next(bundle=bundle)
         log.log("结算浮层已接下一条（%s）" % ("已确认" if ok else log.plain(why)),

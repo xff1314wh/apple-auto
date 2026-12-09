@@ -320,7 +320,12 @@ def dismiss(items, nodes=None, skip=()):
         wait = max(1, min(wait, 40))
         log.log("「再看%d秒」：先点「继续观看」，再等 %d 秒" % (wait, wait),
                 page="pop", act="resume_wait")
-        actions.tap(hit["x"], hit["y"])
+        sent = actions.tap(hit["x"], hit["y"])
+        if not sent:
+            # tap 被 guard 静默拦掉时返回 False，日志上看不出区别：
+            # 分不清「没点出去」和「点出去了但页面没反应」，真机上两种都见过
+            log.log("弹窗「%s」那一下没发出去（前台不是目标 App 或 WDA 掉线）"
+                    % hit["kind"], page="pop", act="tap", tag="ERR")
         actions.sleep(_TAP_GAP)
         actions.sleep(wait)
         return hit["kind"]
