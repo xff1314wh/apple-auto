@@ -147,6 +147,18 @@ def _find_submit_node(nodes):
     return strong[0] if strong else (weak[0] if weak else None)
 
 
+def find_submit(nodes, items):
+    """这一屏的提交钮：source 节点优先，OCR 补。
+
+    do_form 只认这一个入口。原来两处各写一遍「先 _find_submit_node 再
+    _hit_submit」，改判定就得改两处，还漏过一处（往回捞那里）。
+    """
+    n = _find_submit_node(nodes)
+    if n is not None:
+        return n
+    return _hit_submit(items)
+
+
 def _hit_submit(items):
     """OCR 轨同上：强文案命中看下半屏；弱宽词表才要求宽钮/贴底。"""
     strong, weak = [], []
@@ -350,46 +362,6 @@ def _card_of(nodes, s):
             if best is None or (w * h) < ((best.get("w") or 0) * (best.get("h") or 0)):
                 best = n
     return best
-
-
-def _geom_option_rows(nodes):
-    """按几何形状找「一行几个等大卡片」的单选组，完全不看文案。"""
-    cands = []
-    for n in nodes:
-        if n["type"] not in ("XCUIElementTypeStaticText", "XCUIElementTypeButton"):
-            continue
-        t = (n.get("name") or "").strip()
-        if not t or len(t) > 14 or "收起" in t or "展开" in t:
-            continue
-        if _not_option_label(t):
-            continue
-        card = _card_of(nodes, n) or n
-        w, h = (card.get("w") or 0), (card.get("h") or 0)
-        if h < 14 or not (1.05 <= w / float(h) <= 5.5):
-            continue
-        cands.append({"label": t,
-                      "center": (int(card["center"][0]), int(card["center"][1])),
-                      "w": w, "h": h})
-    if not cands:
-        return []
-    cands.sort(key=lambda c: (c["center"][1], c["center"][0]))
-    rows, cur = [], [cands[0]]
-    for c in cands[1:]:
-        if c["center"][1] - cur[0]["center"][1] > 16:
-            rows.append(cur)
-            cur = [c]
-        else:
-            cur.append(c)
-    rows.append(cur)
-    out = []
-    for row in rows:
-        if len(row) < 2:
-            continue
-        ws = [c["w"] for c in row]
-        if max(ws) - min(ws) > 36:
-            continue
-        out.append(sorted(row, key=lambda c: c["center"][0]))
-    return out
 
 
 def _field_blocks(nodes):
@@ -1230,9 +1202,7 @@ def do_form(ad=None):
         st = scan(nodes, items)
         _agree(nodes)
 
-        sub = _find_submit_node(nodes)
-        if sub is None:
-            sub = _hit_submit(items)
+        sub = find_submit(nodes, items)
 
         sig = sorted(_norm(f["title"]) for f in st["fields"])
         if sub is not None:
@@ -1259,7 +1229,7 @@ def do_form(ad=None):
                     actions.swipe(207, 320, 207, 320 + SCROLL_DY * 2, 0.3)
                     time.sleep(0.4)
                     nodes, items = collect.nodes(), collect.shot_items()
-                    if _find_submit_node(nodes) is not None or _hit_submit(items) is not None:
+                    if find_submit(nodes, items) is not None:
                         stalled = 0
                         continue
                     break
