@@ -7,6 +7,7 @@ import random
 import time
 
 import quick
+import screen
 from ad_flow import actions, collect, log
 from ad_flow import coords
 from ad_page import _looks_appstore, consult_cta, hit, is_lead_form, strong_consult
@@ -64,6 +65,50 @@ def in_chat(items):
 _INPUT_HINT = ("请您输入", "请输入", "输入消息", "说点什么", "输入内容", "聊聊")
 
 
+# 键盘上会出现的动作键名 / 数字键盘的字母标注，OCR 见到任意一个、且落在下半屏
+# 就认为键盘还挂着。别用 /wda/keyboard/shown：14 Pro / 8101 这类标准 WDA 没有
+# 这个接口，恒返 False，于是「点输入框没弹键盘」不补点、「重试前」也不收键盘，
+# 两次的残留全叠进同一个输入框（真机留下过 Jgdddhbbnn 这种拼音串）。
+_KB_MARKS = ("完成", "换行", "发送", "搜索", "done", "go", "next",
+             "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz")
+
+
+def _kb_open(items=None):
+    """键盘是否还挂着（OCR 判定）。"""
+    items = items if items is not None else collect.shot_items()
+    for it in items or []:
+        t = (it.text or "").strip().strip("，。！？、,.:; ")
+        if it.center[1] < 520:
+            continue
+        if t.lower() in _KB_MARKS:
+            return True
+        if len(t) == 1 and t.isdigit():
+            return True
+    return False
+
+
+def _send_btn(nodes, items, box):
+    """发送键位置：source → OCR → 从输入框几何推导 → 死坐标。
+
+    京东/淘宝这类 H5 的发送键是纯图形（蓝色 ▶），source 里没有 "发送" 这个名字，
+    OCR 也读不出字，只剩死坐标 chat_return=(361,794)。可那是按快手原生客服页
+    量的，14 Pro(393×852) 换算成 (342,750)，实际按钮在 (353,775)，纵向差 25pt，
+    正好点在按钮上边缘外面。所以优先按几何推：它永远贴在底栏右侧、比输入框
+    中心低十几点。
+    """
+    for n in nodes or []:
+        t = ((n.get("name") or "") + " " + (n.get("value") or "")).strip()
+        if t in ("发送", "发送消息", "Send"):
+            return n["center"]
+    it = hit(items or [], ["发送", "Send"])
+    if it is not None:
+        return it.center
+    if box is not None:
+        # 蓝色 ▶ 跟输入框里的文字是同一水平线，别再加偏移
+        return (int(screen.size()[0]) - 40, int(box[1]))
+    return coords.get("chat_return")
+
+
 def _chat_box(nodes, items):
     """会话页输入框位置：source 节点优先 → OCR 占位文字 → 死坐标兜底。
 
@@ -79,6 +124,13 @@ def _chat_box(nodes, items):
         t = it.text or ""
         if any(k in t for k in _INPUT_HINT) and it.center[1] > 700:
             return it.center
+    # 输入框里已经有字：占位文字被顶掉了，OCR 只剩我们打进去的那句话。
+    # 底栏最靠下的那条长文本就是输入框本身，比死坐标可靠 ——
+    # 京东/淘宝 H5 的底栏比快手原生客服页高 20pt，同一套「距底多少」对不上
+    cand = [it for it in items or []
+            if it.center[1] > 700 and len((it.text or "").strip()) >= 4]
+    if cand:
+        return max(cand, key=lambda i: i.center[1]).center
     return coords.get("chat_input")
 
 
@@ -109,7 +161,7 @@ def send_text():
         pos = _chat_box(nodes, items)
         actions.tap(*pos)
         time.sleep(0.6)
-        if not actions.keyboard_shown():
+        if not _kb_open():
             # H5 输入框第一次点常常只拿到焦点不弹键盘，再点一次才起
             actions.tap(*pos)
             time.sleep(0.6)
@@ -123,7 +175,7 @@ def send_text():
             break
         log.log("字没进输入框（点的是 %d,%d），重来一次" % (int(pos[0]), int(pos[1])),
                 page=PAGE, act="send", tag="WARN")
-        if actions.keyboard_shown():
+        if _kb_open():
             actions.tap(*coords.get("chat_kb_hide"))
             time.sleep(0.6)
     if not typed_ok:
@@ -134,13 +186,8 @@ def send_text():
     actions.tap(*coords.get("chat_kb_hide"))
     time.sleep(1.0)
     nodes = collect.nodes()
-    send = next((n for n in nodes
-                 if (n["name"] or "").strip() in ("发送", "发送消息", "Send")), None)
-    if send is not None:
-        spos = send["center"]
-    else:
-        btn = hit(collect.shot_items(), ["发送", "Send"])
-        spos = btn.center if btn is not None else coords.get("chat_return")
+    spos = _send_btn(nodes, collect.shot_items(), pos)
+    log.log("点发送 %s" % (tuple(int(v) for v in spos),), page=PAGE, act="send")
     actions.tap(*spos)
     time.sleep(0.5)
 
