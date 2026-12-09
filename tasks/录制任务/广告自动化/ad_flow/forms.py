@@ -1071,6 +1071,7 @@ def _agree(nodes):
 FORM_TIMEOUT = 30        # 表单页硬时限：填不完就走，别把一条广告全耗在这张表上
 SCROLL_DY = 250
 MAX_FORM_SCREEN = 6      # 一次只走 250pt，屏数上限跟着放宽
+FORM_SCROLL_MAX = 2      # 表单再长也只滑两次：滑到第 3 屏就不会是表单了
 
 _EDIT_TYPES = ("XCUIElementTypeTextField", "XCUIElementTypeTextView",
                "XCUIElementTypeSecureTextField", "XCUIElementTypeSearchField")
@@ -1160,6 +1161,7 @@ def do_form(ad=None):
 
     prev_sig = None
     stalled = 0
+    scrolled = 0
     deadline = time.time() + FORM_TIMEOUT
     for screen in range(MAX_FORM_SCREEN + 1):
         # 表单是广告主的私有页面，字段/必填规则常年变，滑不动、找不到提交钮、
@@ -1220,6 +1222,12 @@ def do_form(ad=None):
             log.log("本屏无提交钮，继续下滑", page="form", act="submit", tag="WARN")
 
         if screen < MAX_FORM_SCREEN:
+            if scrolled >= FORM_SCROLL_MAX:
+                # 两次 250pt 已经够翻完任何正常留资表单。再滑只会把提交钮顶到
+                # 屏幕上方，每多一屏白烧 0.5s 采帧 + OCR（真机滑了 4 次才认输）。
+                log.log("滑了 %d 次还是没有提交钮，不再往下滑" % scrolled,
+                        page="form", act="submit", tag="WARN")
+                break
             if sig == prev_sig:
                 stalled += 1
                 if stalled >= 3:      # 一次只滑 250pt，同一批字段可能连滑两次才翻过去
@@ -1244,6 +1252,7 @@ def do_form(ad=None):
             # 这一滑等于点了输入框，页面不动还把提交钮盖住
             y0 = _free_scroll_y(nodes, 710)
             actions.swipe(207, y0, 207, y0 - SCROLL_DY, 0.25, settle=0.12)
+            scrolled += 1
             time.sleep(0.5)
 
     return {"ok": False, "reason": "incomplete", "filled": filled}
