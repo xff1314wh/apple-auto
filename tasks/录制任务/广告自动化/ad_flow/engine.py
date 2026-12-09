@@ -280,9 +280,16 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                     # 否则每帧都判成咨询入口 → 又 fail → 又退 → 日志刷屏四遍。
                     ad["consult_done"] = True
                 # 退回播放页只点左上角 <：咨询/列表多是 H5，点 × 会把整条广告
-                # 连金币一起关掉（用户口径：退回去只能按箭头）
-                if not recover.recover("player", means=("corner",), allow_close=False,
-                                       max_layers=2, bundle=bundle):
+                # 连金币一起关掉（用户口径：退回去只能按箭头）。
+                # 表单页例外：它是已知页，× 关掉的是广告主这个 H5 本身，不碰广告；
+                # 而且京东/58 的 < 退一步常常只落到咨询页/列表页，corner-only 两层
+                # 走不到播放页，白判 no_player 去清后台重开（一次 12 秒，整轮作废）。
+                if page.NAME == "form":
+                    ok = recover.recover("player", max_layers=4, bundle=bundle)
+                else:
+                    ok = recover.recover("player", means=("corner",),
+                                         allow_close=False, max_layers=2, bundle=bundle)
+                if not ok:
                     return {"ok": False, "reason": "no_player", "ad": ad}
             elif n >= 3:
                 # 退回又回来第三次：这页真过不去，别再拿预算在它身上转
