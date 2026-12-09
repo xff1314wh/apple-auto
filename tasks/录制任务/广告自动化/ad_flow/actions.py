@@ -134,12 +134,13 @@ def keys(text):
     return True
 
 
-def swipe(x1, y1, x2, y2, dur=0.3):
+def swipe(x1, y1, x2, y2, dur=0.3, settle=0.0):
+    """滑动。settle 是松手前在终点的停顿秒数，用来掐掉 iOS 的滚动惯性。"""
     if not guard():
         return False
     # dur 入参按秒（0.3）；旧调用方传过毫秒（220），<5 当秒、否则按毫秒兼容
     ms = int(dur * 1000) if dur < 5 else int(dur)
-    quick.swipe2(int(x1), int(y1), int(x2), int(y2), ms)
+    quick.swipe2(int(x1), int(y1), int(x2), int(y2), ms, settle_ms=int(settle * 1000))
     _gap()
     return True
 

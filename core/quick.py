@@ -28,6 +28,9 @@ BASE = os.environ.get("WDA_BASE", "").strip() or "http://127.0.0.1:8100"
 UDID = os.environ.get("WDA_UDID", "").strip() or "00008030-001E44DE02D0802E"
 MJPEG_PORT = int(os.environ.get("WDA_MJPEG_PORT", "").strip() or "9100")
 MJPEG_FPS = int(os.environ.get("WDA_MJPEG_FPS", "").strip() or "30")
+# 预览流 JPEG 质量（1-100）：只影响 mirror 窗口画面，主流程 OCR 走高清 screenshot 不受影响。
+# 调低 → 单帧变小、编码和 USB 传输排队更短、预览更跟手；太低文字会糊，可用 WDA_MJPEG_QUALITY 调。
+MJPEG_QUALITY = max(1, min(100, int(os.environ.get("WDA_MJPEG_QUALITY", "").strip() or "15")))
 # WDA 的 MJPEG 默认只推 10fps，录屏预览明显滞后；30fps 实测 29fps。
 ACT_TIMEOUT = 8          # 点击 / 手势超时（秒）：正常 1~2s 就回，卡住也只等 8s 而不是 40s
 
@@ -150,6 +153,8 @@ def tune_stream(sid=None, fps=None):
         return None
     r = _req("POST", f"/session/{sid}/appium/settings",
              {"settings": {"mjpegServerFramerate": fps,
+                           "mjpegServerScreenshotQuality": MJPEG_QUALITY,
+                           "mjpegServerCompressionQuality": MJPEG_QUALITY,
                            "waitForIdleTimeout": 0.1,
                            "animationCoolOffTimeout": 0.1}}, timeout=10)
     if not (isinstance(r, dict) and r.get("error")):
@@ -486,8 +491,16 @@ def long_press(x, y, hold_ms=1200):
     return _actions(acts)
 
 
-def swipe2(x1, y1, x2, y2, dur_ms=300):
-    """从 (x1,y1) 滑到 (x2,y2)，全程 dur_ms 毫秒；带中间轨迹点，便于 WebView 识别为拖拽滚动。"""
+def swipe2(x1, y1, x2, y2, dur_ms=300, settle_ms=0):
+    """从 (x1,y1) 滑到 (x2,y2)，全程 dur_ms 毫秒；带中间轨迹点，便于 WebView 识别为拖拽滚动。
+
+    :param settle_ms: 松手前在终点按住不动的毫秒数。
+
+    iOS 的 UIScrollView 按松手瞬间的触摸速度做惯性减速。末段是
+    (距离/2)/(时长/2)，300ms 滑 400pt 就是 ~1000pt/s，松手后还会再滚
+    300~500pt —— 表单页会直接划过头、把中间一行字段带出视野。
+    settle_ms>0 时手指到终点先停住，系统算出的 velocity 归零，抬手即停。
+    """
     x1, y1 = screen.scaled((x1, y1))
     x2, y2 = screen.scaled((x2, y2))
     mx = (x1 + x2) / 2
@@ -497,8 +510,10 @@ def swipe2(x1, y1, x2, y2, dur_ms=300):
              "actions": [{"type": "pointerMove", "duration": 0, "x": int(x1), "y": int(y1)},
                          {"type": "pointerDown", "button": 0},
                          {"type": "pointerMove", "duration": int(dur_ms / 2), "x": int(mx), "y": int(my)},
-                         {"type": "pointerMove", "duration": int(dur_ms / 2), "x": int(x2), "y": int(y2)},
-                         {"type": "pointerUp", "button": 0}]}]
+                         {"type": "pointerMove", "duration": int(dur_ms / 2), "x": int(x2), "y": int(y2)}]}]
+    if settle_ms > 0:
+        acts[0]["actions"].append({"type": "pause", "duration": int(settle_ms)})
+    acts[0]["actions"].append({"type": "pointerUp", "button": 0})
     return _actions(acts)
 
 

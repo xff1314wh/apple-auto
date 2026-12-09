@@ -1201,8 +1201,9 @@ def do_form(ad=None):
             else:
                 stalled = 0
             prev_sig = sig
-            # 起点 710 不压到底部手势区；距离 250pt，滑完这一屏新字段不会整行跳过去
-            actions.swipe(207, 710, 207, 710 - SCROLL_DY, 0.25)
+            # 起点 710 不压到底部手势区；距离 250pt；settle 0.12s 掐掉松手惯性，
+            # 不掐的话 250pt 实际会滚出去 500~700pt，照样划过头
+            actions.swipe(207, 710, 207, 710 - SCROLL_DY, 0.25, settle=0.12)
             time.sleep(0.5)
 
     return {"ok": False, "reason": "incomplete", "filled": filled}
