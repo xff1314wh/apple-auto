@@ -49,6 +49,7 @@ class _Device(object):
             mock.patch.object(actions, "activate", fake_activate),
             mock.patch.object(actions.quick, "tap2", fake_tap2),
             mock.patch.object(actions.quick, "keys", fake_keys),
+            mock.patch.object(actions, "_gap", lambda: None),
         ]
 
 
