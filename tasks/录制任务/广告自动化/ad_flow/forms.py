@@ -7,9 +7,17 @@
 
 依赖方向：forms → collect / actions / ad_page / ad_vocab / coords，不 import 页面模块。
 """
+import io
 import random
 import re
 import time
+
+import quick
+
+try:
+    from PIL import Image
+except Exception:
+    Image = None
 
 from ad_flow import actions, coords, log
 from ad_flow import collect
@@ -64,9 +72,11 @@ def gen_name():
 
 
 # ============ 提交按钮 ============
-_COMMIT_STRICT = ["提交", "确认提交", "立即提交", "确定", "确认", "下一步",
-                  "获取方案", "定制方案", "获取1v1", "获取报价", "获取底价",
-                  "获取名额", "落地方案", "获取资料", "获取优惠"]
+# 短词必须全等命中，避免「不确定」含「确定」被当成提交钮
+_COMMIT_EXACT = {"确定", "确认", "下一步"}
+_COMMIT_SUB = ["提交", "确认提交", "立即提交", "立即获取", "获取方案", "定制方案",
+               "获取1v1", "1v1定制方案", "获取报价", "获取底价", "获取名额",
+               "落地方案", "获取资料", "获取优惠"]
 _CTA_ACT = ("获取", "领取", "免费领", "一键", "立即获取", "立即领取", "预约", "申请")
 _CTA_NOUN = ("方案", "报价", "底价", "名额", "资料", "定制")
 _CTA_SKIP = ("验证码", "下载", "安装")
@@ -82,41 +92,73 @@ def _is_lead_cta(t):
     return any(a in t for a in _CTA_ACT) and any(n in t for n in _CTA_NOUN)
 
 
+_SUBMIT_MIN_Y = 480       # 强文案命中时，下半屏即认为是提交钮，不卡按钮宽度
+
+
+def _commit_hit(t):
+    """提交钮文案：短词全等，长词子串，或动词+名词组合。"""
+    t = (t or "").strip().lower()
+    if not t or len(t) > 22 or any(k in t for k in _CTA_SKIP):
+        return False
+    if t in _COMMIT_EXACT:
+        return True
+    if any(k in t.lower() for k in _COMMIT_SUB):
+        return True
+    return _is_lead_cta(t)
+
+
+def _cta_box_width(box):
+    """OCR 框宽度；真机 box 是四点坐标，两种形状都兼容，取不到返回 0。"""
+    try:
+        if not box:
+            return 0.0
+        a, b = box[0], box[2]
+        if isinstance(a, (list, tuple)):
+            return abs(float(b[0]) - float(a[0]))
+        return abs(float(b) - float(a))
+    except (TypeError, ValueError, IndexError, KeyError):
+        return 0.0
+
+
+def _submit_shape(w, cy):
+    """提交主钮：整条宽钮，或贴底窄钮；屏中窄选项卡不算。"""
+    return w >= 240 or cy >= 700
+
+
 def _find_submit_node(nodes):
-    """source 轨定位提交按钮：严格组 → 组合判据 → 宽词表，排除验证码。"""
+    """source 轨：强文案命中看下半屏；弱宽词表才要求宽钮/贴底。"""
     types = ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeOther")
-    cand = []
+    strong, weak = [], []
     for n in (nodes or []):
         if n["type"] not in types:
             continue
         t = (n.get("name") or "") + " " + (n.get("value") or "")
         if any(k in t for k in _CTA_SKIP):
             continue
-        cand.append((n, t))
-    for pick in (lambda t: any(k in t for k in _COMMIT_STRICT),
-                 _is_lead_cta,
-                 lambda t: any(k in t for k in SUBMIT_WORDS)):
-        for n, t in cand:
-            if pick(t):
-                return n
-    return None
+        cy = n["center"][1]
+        if _commit_hit(t):
+            if cy >= _SUBMIT_MIN_Y:
+                strong.append(n)
+        elif any(k in t for k in SUBMIT_WORDS) and _submit_shape(n.get("w") or 0, cy):
+            weak.append(n)
+    return strong[0] if strong else (weak[0] if weak else None)
 
 
 def _hit_submit(items):
-    """OCR 轨同上：严格组 → 组合判据 → 宽词表，排除验证码。"""
-    cand = []
+    """OCR 轨同上：强文案命中看下半屏；弱宽词表才要求宽钮/贴底。"""
+    strong, weak = [], []
     for it in (items or []):
         t = it.text or ""
         if any(k in t for k in _CTA_SKIP):
             continue
-        cand.append((it, t))
-    for pick in (lambda t: any(k in t for k in _COMMIT_STRICT),
-                 _is_lead_cta,
-                 lambda t: any(k in t for k in SUBMIT_WORDS)):
-        for it, t in cand:
-            if pick(t):
-                return it
-    return None
+        cy = it.center[1]
+        if _commit_hit(t):
+            if cy >= _SUBMIT_MIN_Y:
+                strong.append(it)
+        elif any(k in t for k in SUBMIT_WORDS) and _submit_shape(
+                _cta_box_width(getattr(it, "box", None)), cy):
+            weak.append(it)
+    return strong[0] if strong else (weak[0] if weak else None)
 
 
 # ============ 验证码按钮 ============
@@ -192,8 +234,13 @@ def _kb_done_button(nodes):
     return None
 
 
-def _hide_keyboard(settle=0.6):
-    """本轮弹过键盘才收；点键盘自带「完成」，没有就点空白。"""
+def _hide_keyboard(settle=1.0):
+    """本轮弹过键盘才收；点键盘自带「完成」，没有就点空白。
+
+    settle 至少要 1 秒：键盘收起是个 250ms 的动画，点完立刻去点下一步，
+    这一步会落在还没落下的键盘上，等于白点（真机踩过：收完马上点选项，
+    实际点到了键盘上，选项一个都没选中，键盘也还挂着）。
+    """
     global _KB_OPENED
     if not _KB_OPENED:
         return True
@@ -658,3 +705,499 @@ def pick_select_first(max_levels=4, prefer=None):
         base = _sig(nodes)
         nodes = collect.nodes()
     return True
+
+
+# ==================== 填表单流程 ====================
+# 一页 H5 留资表单按四层走：source 结构 → 词表归类 → 随机执行 → OCR 校验。
+# 不用 XCUIElementTypeTextField：WKWebView 里的表单根本不暴露这个类型。
+
+_SCR_X = (8, 406)                  # 屏内可用横向区间
+_SCR_Y = (100, 880)                # 屏内可用纵向区间（上面是标题栏，861 往下才是 TabBar）
+_CARD_W = (100, 210)               # 选项卡片的宽
+_CARD_H = (30, 62)                 # 选项卡片的高
+_INPUT_DY = 44                     # 没找到同行空白时，输入区取标题下方这么多
+
+_FIELD_WORDS = {
+    "phone": ("手机", "电话", "联系方式", "联系电话", "号码"),
+    "name": ("姓名", "名字", "称呼", "联系人"),
+    "city": ("城市", "地区", "区域", "所在地", "门店"),
+    "degree": ("度数", "近视", "视力"),
+    "age": ("年龄", "岁"),
+    "skip": ("验证码", "短信", "公司名", "邮箱", "详细地址", "车牌"),
+}
+
+
+def _st(n):
+    """这一节点是文本节点。"""
+    return n["type"] == "XCUIElementTypeStaticText"
+
+
+def _txt(n):
+    return ((n.get("name") or "") or (n.get("value") or "")).strip()
+
+
+def _in_screen(n):
+    x, y = n["center"]
+    return _SCR_X[0] <= x <= _SCR_X[1] and _SCR_Y[0] <= y <= _SCR_Y[1]
+
+
+def field_kind(title):
+    """字段语义：phone / name / city / degree / age / skip / text。
+
+    这里不直接用 _classify_field：旧词表把「城市 / 门店」算 skip（当年的意思是
+    交给下拉去点），但这套流程里城市本身就是一行选项，跟 skip 不是一回事。
+    """
+    t = title or ""
+    for kind in ("phone", "name", "city", "degree", "age"):
+        if any(w in t for w in _FIELD_WORDS[kind]):
+            return kind
+    if any(w in t for w in _FIELD_WORDS["skip"]):
+        return "skip"
+    return "text"
+
+
+def _scroll_container(nodes):
+    """页面内容容器：比屏还高的那个 Other，用来判断这页能不能滚。"""
+    big = [n for n in nodes
+           if n["type"] == "XCUIElementTypeOther" and (n.get("h") or 0) > 900]
+    if not big:
+        return None
+    return max(big, key=lambda n: (n.get("w") or 0) * (n.get("h") or 0))
+
+
+_CITY_WORDS = ("城市", "地区", "区县", "所在地", "区域", "门店")
+
+
+def _scan_fields(nodes, card_rects=None):
+    """字段标题：屏内短文本行；左侧同行独立 '*' 记为必填。不靠标题词表枚举。"""
+    stars = [n for n in nodes if _st(n) and _txt(n) == "*" and _in_screen(n)]
+    card_rects = card_rects or []
+    out = []
+    for n in nodes:
+        if not _st(n) or not _in_screen(n):
+            continue
+        cx, cy = n["center"]
+        if any(rc[0] <= cx <= rc[0] + rc[2] and rc[1] <= cy <= rc[1] + rc[3]
+               for rc in card_rects):
+            continue                              # 选项卡内的文字，不是标题
+        t = _txt(n)
+        if not t or len(t) > 20 or t == "*":
+            continue
+        if _not_option_label(t):
+            continue
+        w, h = n.get("w") or 0, n.get("h") or 0
+        if _CARD_W[0] <= w <= _CARD_W[1] and _CARD_H[0] <= h <= _CARD_H[1]:
+            continue                              # 卡片尺寸是选项，不是标题
+        req = any(abs(x["center"][1] - n["center"][1]) <= 12
+                  and x["center"][0] < n["center"][0] for x in stars)
+        same = sorted([x for x in nodes
+                       if _st(x) and x is not n
+                       and abs(x["center"][1] - n["center"][1]) <= 12
+                       and x["center"][0] > n["center"][0] + 10],
+                      key=lambda x: x["center"][0])
+        value = _txt(same[0]) if same else ""
+        kind = "city" if any(w in t for w in _CITY_WORDS) else "text"
+        out.append({
+            "title": t.lstrip("*").strip(),
+            "y": n["center"][1],
+            "x": n["center"][0],
+            "value": value, "kind": kind, "required": req,
+            "center": n["center"],
+        })
+    out.sort(key=lambda f: f["y"])
+    merged = []
+    for f in out:                                  # 同一行只留最左那条当标题
+        if merged and abs(f["y"] - merged[-1]["y"]) <= 12:
+            continue
+        merged.append(f)
+    return merged
+
+
+def _label_in(nodes, card):
+    """卡片矩形里那条最短的文字就是选项文案。"""
+    best = None
+    for n in nodes:
+        if not _st(n) or not _txt(n):
+            continue
+        x, y = n["center"]
+        if (card["left"] <= x <= card["left"] + card["w"]
+                and card["top"] <= y <= card["top"] + card["h"]):
+            if best is None or len(_txt(n)) < len(_txt(best)):
+                best = n
+    return _txt(best) if best else ""
+
+
+def _collect_cards(nodes):
+    """所有可选卡片（Other 容器或短 StaticText），扁平返回，不按同行聚组。"""
+    cards = []
+    for n in nodes:
+        if n["type"] == "XCUIElementTypeOther":
+            w, h = n.get("w") or 0, n.get("h") or 0
+            if not (_CARD_W[0] <= w <= _CARD_W[1] and _CARD_H[0] <= h <= _CARD_H[1]):
+                continue
+            label = _label_in(nodes, {"left": n["x"], "top": n["y"], "w": w, "h": h})
+            if not label or len(label) > 14 or _not_option_label(label):
+                continue
+            cards.append({"label": label, "center": n["center"], "w": w, "h": h,
+                          "y": n["center"][1], "x": n["center"][0]})
+        elif n["type"] == "XCUIElementTypeStaticText":
+            t = _txt(n)
+            if not t or len(t) > 12 or _not_option_label(t):
+                continue
+            w, h = n.get("w") or 0, n.get("h") or 0
+            if h < _CARD_H[0] or not (_CARD_W[0] <= w <= _CARD_W[1]):
+                continue
+            cards.append({"label": t, "center": n["center"], "w": w, "h": h,
+                          "y": n["center"][1], "x": n["center"][0]})
+    return cards
+
+
+def _bind(fields, cards):
+    """卡片按纵向区间挂到上方最近标题；折行卡片同属一块，不要求同行。"""
+    fields.sort(key=lambda f: f["y"])
+    for c in cards:
+        owner = None
+        for f in fields:
+            if f["y"] <= c["y"] <= f["y"] + 150:
+                owner = f                       # 升序遍历，最后一个满足即最近上方标题
+        if owner is not None:
+            owner.setdefault("group", []).append(c)
+    for f in fields:
+        if f.get("group"):
+            f["group"].sort(key=lambda c: c["x"])
+
+
+_INPUT_OCR_WORDS = ("请输入", "请填写", "输入手机", "输入姓名", "输入您的")
+
+
+def _scan_ocr_fields(items, fields):
+    """OCR 补输入框：WKWebView 的表单在 source 里连节点都没有，只有占位文字读得到。"""
+    out = []
+    for it in items or []:
+        t = (it.text or "").strip()
+        if not t or len(t) > 20:
+            continue
+        if not any(w in t for w in _INPUT_OCR_WORDS):
+            continue
+        kind = field_kind(t)
+        if kind == "skip":
+            continue
+        if any(abs(f["y"] - it.center[1]) <= 10 and abs(f["x"] - it.center[0]) <= 40
+               for f in fields):
+            continue                                   # source 已经认出这条
+        out.append({"title": t, "y": int(it.center[1]), "x": int(it.center[0]),
+                    "value": "", "kind": kind, "required": False,
+                    "center": it.center, "point": (207, int(it.center[1])),
+                    "from_ocr": True})
+    return out
+
+
+def _scan_textfields(nodes):
+    """source 里直接暴露的输入框（WKWebView 偶尔会给 TextField 节点）。"""
+    out = []
+    for n in nodes:
+        if n["type"] != "XCUIElementTypeTextField":
+            continue
+        ph = (n.get("placeholder") or n.get("value") or "").strip()
+        if not ph:
+            continue
+        kind = field_kind(ph)
+        if kind not in ("phone", "name"):
+            continue
+        raw_val = n.get("value") or ""
+        real_val = "" if _is_placeholder_text(raw_val) else raw_val
+        out.append({
+            "title": ph, "y": n["center"][1], "x": n["center"][0],
+            "value": real_val, "kind": kind,
+            "required": False, "center": n["center"], "node": n,
+        })
+    return out
+
+
+def _kept_field(f):
+    """留控件挂载证据的标题；纯宣传语 / tab 不挂到任何块就丢掉。"""
+    if f.get("group"):
+        return True
+    if f["kind"] in ("phone", "name"):
+        return True
+    if f["kind"] == "city" and f.get("value"):
+        return True
+    return bool(f.get("node") or f.get("point"))
+
+
+def scan(nodes=None, items=None):
+    """一帧的结论：字段清单 / 卡片 / 滚动容器。后面所有动作只认这清单。"""
+    nodes = nodes if nodes is not None else collect.nodes()
+    cards = _collect_cards(nodes)
+    rects = [(c["x"], c["y"], c["w"], c["h"]) for c in cards]
+    fields = _scan_fields(nodes, rects)
+    _bind(fields, cards)
+    fields.extend(_scan_textfields(nodes))
+    fields.extend(_scan_ocr_fields(items, fields))
+    fields = [f for f in fields if _kept_field(f)]
+    return {"fields": fields, "groups": cards,
+            "scroll": _scroll_container(nodes), "nodes": nodes,
+            "loaded": bool(nodes)}
+
+
+def _input_point(field):
+    """输入区落点：source 节点中心优先，其次 OCR 占位行，再否则标题下方。"""
+    if field.get("node"):
+        return field["node"]["center"]
+    if field.get("point"):
+        return field["point"]
+    nodes = field.get("_nodes") or []
+    y = field["y"]
+    side = [n for n in nodes
+            if _st(n) and abs(n["center"][1] - y) <= 12
+            and n["center"][0] > field["x"] + 40
+            and not _txt(n)]
+    if side:
+        return side[0]["center"]
+    return (207, int(y + _INPUT_DY))
+
+
+_KB_DONE_WORDS = ("完成", "done", "收起", "收起键盘")
+
+
+def _kb_done():
+    """键盘工具条「完成/Done/收起」：source 节点优先，抓不到再走 OCR 全等。
+
+    OCR 必须全等，子串会命中「急需完成订单」这类正文长句。
+    """
+    for n in collect.nodes() or []:
+        if n.get("type") != "XCUIElementTypeButton":
+            continue
+        t = ((n.get("name") or "") + " " + (n.get("value") or "")).replace(" ", "")
+        if t.lower() in _KB_DONE_WORDS and n["center"][1] > 380:
+            return n
+    for it in collect.shot_items() or []:
+        t = (it.text or "").strip().strip("，。！？、,.:; ").lower()
+        if t in _KB_DONE_WORDS and it.center[1] > 380:
+            return it
+    return None
+
+
+def _center_of(obj):
+    return obj["center"] if isinstance(obj, dict) else obj.center
+
+
+def close_keyboard():
+    """收键盘：点键盘「完成」；source/OCR 都抓不到就点页面空白兜底。
+
+    不拿 keyboard_shown 当早退条件：封闭 H5 里该接口常返回 False，
+    照它早退就会跳过收键盘，键盘一直挂在页面上。
+    """
+    btn = _kb_done()
+    if btn is not None:
+        actions.tap(*_center_of(btn))
+        log.log("点键盘「完成」收键盘", page="form", act="hide_kb")
+    else:
+        actions.tap(*coords.get("chat_kb_hide"))
+        log.log("没找到键盘「完成」，点空白处收键盘", page="form", act="hide_kb")
+    time.sleep(1.0)
+    if actions.keyboard_shown():
+        actions.tap(*coords.get("chat_kb_hide"))
+        time.sleep(1.0)
+    ok = not actions.keyboard_shown()
+    log.log("键盘已收起" if ok else "键盘收不起来", page="form", act="hide_kb",
+            tag="OK" if ok else "WARN")
+    return ok
+
+
+def _norm(t):
+    """去空白归一化：同一卡片两轨扫到「13-18岁」/「13-18 岁」算同一个。"""
+    return re.sub(r"\s+", "", t or "")
+
+
+def fill_text(field, text):
+    """聚焦 → 清空 → 输入一次。有句柄走标准 clear，没有才坐标落点 + 少量退格。"""
+    ph = ""
+    if field.get("node"):
+        ph = field["node"].get("placeholder") or field["node"].get("value") or ""
+    eid = _field_eid(ph)
+    if eid:
+        actions.fill_element(eid, text)
+        time.sleep(0.3)
+        return True
+    pt = _input_point(field)
+    actions.tap(*pt)
+    time.sleep(0.5)
+    actions.keys(text)
+    time.sleep(0.3)
+    return True
+
+
+_AGREED = set()                   # 已点过的协议勾选框坐标（Image 没有 value，判不出勾选态）
+
+
+def _dot_yellow(box):
+    """协议圆点是否已勾：黄=已勾，白/灰=未勾。
+
+    source 的 Image 没有 checked 属性，只能裁圆点判色。圆点中心常压着对勾/深色
+    压暗点，只裁中心会落空；改成圆内五点采样，多数偏黄才算已勾。
+    """
+    if Image is None:
+        return False
+    data, err = quick.shot_bytes()
+    if err or not data:
+        return False
+    try:
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        sc = im.width / 414.0
+        x0, y0, w, h = box["x"], box["y"], box["w"], box["h"]
+        cx, cy = x0 + w / 2.0, y0 + h / 2.0
+        pts = [(cx, cy),
+               (x0 + w * 0.25, cy), (x0 + w * 0.75, cy),
+               (cx, y0 + h * 0.25), (cx, y0 + h * 0.75)]
+        yellow = 0
+        for px, py in pts:
+            r, g, b = im.getpixel((int(px * sc), int(py * sc)))
+            if r > 200 and g > 170 and b < 120:
+                yellow += 1
+        return yellow >= 2
+    except Exception:
+        return False
+
+
+def _agree(nodes):
+    """勾隐私协议：已勾（黄点）就不再点，点第二次等于取消。
+
+    H5 的勾选控件是 Image，name/value 全空、source 也没 checked 属性，
+    只能靠圆点中心颜色判态；判不出颜色时才退到坐标去重点保护。
+    """
+    agree = next((n for n in nodes
+                  if _st(n) and any(k in _txt(n) for k in AGREEMENT_WORDS)), None)
+    if agree is None:
+        return False
+    box = _agree_dot(nodes, agree)
+    if box is not None and (_dot_checked(box) or _dot_yellow(box)):
+        return True
+    key = (int(box["center"][0]), int(box["center"][1])) if box else \
+        (max(24, int(agree["x"] - 12)), int(agree["center"][1]))
+    if key in _AGREED:
+        return True
+    _AGREED.add(key)
+    actions.tap(*key)
+    log.log("勾选隐私协议 %s" % (key,), page="form", act="agree")
+    time.sleep(0.3)
+    return True
+
+
+MAX_FORM_SCREEN = 3
+
+
+def do_form(ad=None):
+    """分段滚动遍历表单：先按清单填选项/文本框，必填齐了再提交。
+
+    返回 {"ok","reason","filled"}；reason ∈ submitted / incomplete / no_source。
+    """
+    ad = ad if ad is not None else {}
+    _AGREED.clear()                       # 上一条广告勾过的框不能带到这条
+    filled = []
+    used_labels = set()
+    used_fields = set()
+    phone_done = False
+    typed = False          # 本轮是否真的打过字，打过才收键盘
+
+    def pick_block(f):
+        g = f.get("group")
+        if not g or _norm(f["title"]) in used_fields:
+            return
+        pool = [c for c in g if _norm(c["label"]) not in used_labels]
+        if not pool:
+            used_fields.add(_norm(f["title"]))
+            return
+        c = random.choice(pool)
+        used_labels.add(_norm(c["label"]))
+        used_fields.add(_norm(f["title"]))
+        actions.tap(*c["center"])
+        filled.append("%s=%s" % (f["title"], c["label"]))
+        log.log("选「%s」（%s）" % (c["label"], f["title"]), page="form", act="pick")
+        time.sleep(0.3)
+
+    def fill_input(f):
+        nonlocal phone_done, typed
+        if f.get("value") or _norm(f["title"]) in used_fields:
+            return
+        if f["kind"] not in ("phone", "name"):
+            return
+        text = gen_phone() if f["kind"] == "phone" else gen_name()
+        fill_text(f, text)
+        used_fields.add(_norm(f["title"]))
+        filled.append(f["title"])
+        typed = True
+        if f["kind"] == "phone":
+            phone_done = True
+        log.log("%s 填 %s" % (f["title"], f["kind"]), page="form", act="fill")
+
+    def missing_required(st):
+        """当前屏还没选的必填单选；手机号另由 phone_done 卡。city 已选下拉跳过。"""
+        miss = []
+        for f in st["fields"]:
+            if f["kind"] == "city":
+                continue
+            if f.get("group") and f["required"] and _norm(f["title"]) not in used_fields:
+                miss.append(f["title"])
+        return miss
+
+    prev_sig = None
+    stalled = 0
+    for screen in range(MAX_FORM_SCREEN + 1):
+        nodes = collect.nodes()
+        if not nodes and screen == 0:
+            return {"ok": False, "reason": "no_source", "filled": filled}
+        items = collect.shot_items()
+        st = scan(nodes, items)
+        for f in st["fields"]:
+            f["_nodes"] = nodes
+
+        for f in st["fields"]:
+            pick_block(f)
+        for f in st["fields"]:
+            fill_input(f)
+
+        if _select_row(nodes) is not None:
+            pick_select_first()
+            nodes = collect.nodes()
+
+        if typed:                       # 只有真打过字才收键盘；没弹键盘别去点「完成」
+            close_keyboard()
+            typed = False
+            time.sleep(1.0)             # 等键盘动画落完再往下点，不然点到了键盘上
+        time.sleep(0.3)
+        nodes, items = collect.nodes(), collect.shot_items()
+        st = scan(nodes, items)
+        _agree(nodes)
+
+        sub = _find_submit_node(nodes)
+        if sub is None:
+            sub = _hit_submit(items)
+
+        sig = sorted(_norm(f["title"]) for f in st["fields"])
+        if sub is not None:
+            miss = missing_required(st)
+            if not miss and phone_done:
+                pos = sub["center"] if isinstance(sub, dict) else sub.center
+                actions.tap(*pos)
+                log.log("点提交 %s，直接返回" % (tuple(int(v) for v in pos),),
+                        page="form", act="submit", tag="OK")
+                time.sleep(0.4)
+                return {"ok": True, "reason": "submitted", "filled": filled}
+            log.log("提交钮在但缺：%s" % ("、".join(miss) or "手机号"),
+                    page="form", act="submit", tag="WARN")
+        else:
+            log.log("本屏无提交钮，继续下滑", page="form", act="submit", tag="WARN")
+
+        if screen < MAX_FORM_SCREEN:
+            if sig == prev_sig:
+                stalled += 1
+                if stalled >= 2:
+                    break
+            else:
+                stalled = 0
+            prev_sig = sig
+            actions.swipe(207, 760, 207, 360, 0.25)
+            time.sleep(0.5)
+
+    return {"ok": False, "reason": "incomplete", "filled": filled}

@@ -156,7 +156,7 @@ def handle_lead():
             for _round in range(10):
                 if actions.keyboard_shown():
                     forms._hide_keyboard()
-                    time.sleep(0.4)
+                    time.sleep(1.0)
                     continue
                 fresh = collect.shot_items()
                 if not fresh:
