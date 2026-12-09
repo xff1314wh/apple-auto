@@ -9,6 +9,7 @@ import time
 
 import quick
 import ocr as ocr_mod
+import screen
 
 try:
     from PIL import Image
@@ -52,6 +53,27 @@ def _attr(tag, key):
     return m.group(1) if m else None
 
 
+def _to_base(pt):
+    """source 给的是设备自身 points，换算回 414x896 基准。
+
+    OCR 那边在 ocr.recognize 里已经归一化到基准，tap 出口再统一放大；
+    source 不能例外 —— 不换的话在 iPhone 11 上碰巧 1:1 看不出问题，
+    换到 375x667 就变成"节点坐标按设备算、点击又乘一次 0.9"，整体点偏 10%。
+    探测失败就按基准处理（iPhone 11 上是恒等）。
+    """
+    try:
+        w, h = screen.size()
+    except Exception:
+        return pt
+    # 只有探测值落在真实手机逻辑尺寸区间才换算。落到截图尺寸（828×1792）
+    # 或任何垃圾值时宁可不动 —— 不换算最多是换机型点偏，换算错了是全盘点偏。
+    if not (320 <= w <= 460 and 560 <= h <= 1000):
+        return pt
+    if abs(w - screen.BASE_W) <= 1 and abs(h - screen.BASE_H) <= 1:
+        return pt
+    return (pt[0] * screen.BASE_W / w, pt[1] * screen.BASE_H / h)
+
+
 def parse_nodes(xml):
     """解析 source XML 为节点列表；visible=false 的隐藏层直接丢弃。"""
     out = []
@@ -67,14 +89,16 @@ def parse_nodes(xml):
             continue
         if (_attr(tag, "visible") or "true").lower() == "false":
             continue
+        ax, ay = _to_base((x, y))
+        bx, by = _to_base((x + w, y + h))
         out.append({
             "type": _attr(tag, "type") or "",
             "name": _attr(tag, "name") or "",
             "value": _attr(tag, "value") or "",
             "placeholder": _attr(tag, "placeholderValue") or "",
             "visible": True,
-            "center": (int(x + w / 2), int(y + h / 2)),
-            "x": x, "y": y, "w": w, "h": h,
+            "center": (int((ax + bx) / 2), int((ay + by) / 2)),
+            "x": ax, "y": ay, "w": bx - ax, "h": by - ay,
         })
     return out
 

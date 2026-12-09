@@ -24,6 +24,13 @@ def _probe():
         from . import quick
     except ImportError:  # 直接当脚本跑的场景
         import quick
+    # 没有 session 就不可能问出尺寸：单元测试 / 离线跑时直接按基准算，
+    # 否则每个探测路径都要等 6 秒超时，一次 parse_nodes 能耗掉半分钟。
+    try:
+        if not quick.session():
+            return float(BASE_W), float(BASE_H)
+    except Exception:
+        return float(BASE_W), float(BASE_H)
     def _ok(w, h):
         """尺寸合理性校验。
 
