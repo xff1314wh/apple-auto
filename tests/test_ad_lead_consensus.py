@@ -179,6 +179,30 @@ class PopupRuleTest(unittest.TestCase):
         items = [H.Item("领取奖励", (207, 513))]
         self.assertIsNone(pops.detect(items, []))
 
+    def test_activity_task_row_is_not_popup(self):
+        """任务中心的日常任务名「投币瓜分百亿金币」不算活动浮层。
+
+        它在列表底部 y≈760，而活动浮层是居中弹的、标题在上半屏。只按文字判，
+        任务中心每帧都被当成浮层去点 (374,185)，真机上连点 4 次、起点重判
+        全被它吃掉。
+        """
+        import ad_flow.pops as pops
+        items = [H.Item("我的金币(0点自动兑)", (80, 113)),
+                 H.Item("看广告得金币最高4500000", (177, 472)),
+                 H.Item("投币瓜分百亿金币", (129, 759)),
+                 H.Item("去瓜分", (362, 770))]
+        self.assertIsNone(pops.detect(items, []))
+
+    def test_activity_popup_in_upper_half_detected(self):
+        """同一个词出现在上半屏就是真浮层，照旧点右上角那颗 ×。"""
+        import ad_flow.pops as pops
+        items = [H.Item("瓜分百亿金币", (207, 300)),
+                 H.Item("立即参与", (207, 470))]
+        got = pops.detect(items, [])
+        self.assertIsNotNone(got)
+        self.assertEqual(got["kind"], "activity")
+        self.assertEqual((got["x"], got["y"]), (374, 185))
+
     def test_recover_skips_next_ad(self):
         """退页面时不许接新广告，否则一路越退越深。"""
         import ad_flow.pops as pops

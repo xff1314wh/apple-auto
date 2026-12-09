@@ -9,6 +9,7 @@
     any    命中任意一个词即算
     all    必须全部命中（用于“位置”这类泛词收窄）
     buttons 按顺序找按钮文案（text 动作用）
+    y_range 触发词必须出现在这个纵向区间里（OCR 坐标，基准 414x896）
     act    allow（允许类，取最右）/ main（弹窗底部主按钮）/ text（按按钮词）
            / coord（固定坐标）
     via    "ocr"（默认，看 items）/"source"（看 nodes 的 name+value）
@@ -107,7 +108,12 @@ RULES = (
     # 不点「立即参与」，点了会跳进活动 H5 跑偏。
     # 出口是图形 ×（不是字），OCR 读不出来，只能点坐标。
     # 这类浮层没有"关闭/取消"文字按钮，走 OCR 反而会读空、卡死在浮层上。
+    # 触发词「瓜分百亿金币」在任务中心的日常任务里就是一条任务名 ——
+    # 「投币瓜分百亿金币」在 y≈760，页面天然含这四个字。光按文字判，任务中心每帧
+    # 都被当成活动浮层，一直点 (374,185)（那儿什么都没有，真机 16:13 连点 4 次，
+    # 起点重判全被它吃掉）。活动浮层是居中弹的，标题在上半屏，所以按位置收窄。
     {"kind": "activity", "any": ("瓜分百亿金币", "百亿金币奖池", "瓜分大额金币"),
+     "y_range": (100, 620),
      "act": "coord", "point": coords.get("activity_popup_close")},
     {"kind": "rate", "any": ("给我们评分", "请为快手评分", "喜欢快手吗", "前往 App Store 评分"),
      "buttons": ("以后再说", "暂不", "关闭"), "act": "text"},
@@ -176,9 +182,21 @@ def _rule_match(rule, items, nodes):
     # any 为空时不能再按 any() 求值：空元组的 any() 是 False，
     # 只写了 all 的规则会永远匹配不上（stay 这条就是这么静默失效的）
     any_words = rule.get("any", ())
-    if any_words and not any(k in blob for k in any_words):
+    if not any_words:
+        return True
+    rg = rule.get("y_range")
+    if rg and rule["act"] != "source":
+        # 位置判定：命中词那一条文字的 y 必须落在区间里。
+        # 任务中心底部任务名「投币瓜分百亿金币」在 y≈760，浮层标题在上半屏，
+        # 拿区间把两者分开，比堆排除词可靠（任务名换写法也不用跟着改）。
+        lo, hi = rg
+        for it in items or []:
+            if not any(k in (it.text or "") for k in any_words):
+                continue
+            if lo <= it.center[1] <= hi:
+                return True
         return False
-    return True
+    return any(k in blob for k in any_words)
 
 
 _OPEN_BTNS = ("打开", "Open", "继续", "允许")
