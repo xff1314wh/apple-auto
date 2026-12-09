@@ -544,6 +544,13 @@ def consult_entry(items, nodes=None):
 
 # 「点击并体验15秒 额外得300金币」：切下一条时偶尔弹的异常分支页，
 # 顶部挂着上一条的结算胶囊，但它不是播放页。
+# 商品页证据分强弱。「购买后确认收货」在金币任务弹层上原样出现
+# （真机：半屏商品卡 + 顶部「已成功领取599金币×」，文案「购买后确认收货再得199999金币」），
+# 单凭它判商品页，会把播放页的结算态否成未知页，5 步全烧在同一个页面上。
+_GOODS_WEAK = ("购买后确认收货", "确认收货")
+_GOODS_STRONG = tuple(w for w in GOODS_WORDS if w not in _GOODS_WEAK)
+
+
 def _is_goods(items):
     """是否停在商品广告页 / 商品详情页（有购买动作，一律不点）。
 
@@ -552,7 +559,14 @@ def _is_goods(items):
     一屏出现 >=2 个价格标签就当商品页处理，只滑不点。
     """
     items = items or []
-    if hit(items, GOODS_WORDS) is not None:
+    # 强证据：只有商品页才有的动作词，播放页上出现也不影响
+    if hit(items, _GOODS_STRONG) is not None:
+        return True
+    # 顶部挂结算胶囊 = 这就是播放页。弱证据（收货文案、价格签）在播放页上
+    # 一律当广告素材 / 金币任务文案，不算商品页
+    if _has_countdown_capsule(items):
+        return False
+    if hit(items, _GOODS_WEAK) is not None:
         return True
     prices = [it for it in items
               if "￥" in (it.text or "") or "¥" in (it.text or "")]

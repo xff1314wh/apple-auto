@@ -592,3 +592,44 @@ class NextFlowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GoodsBonusOverlayTest(unittest.TestCase):
+    """半屏商品卡盖在播放页结算态上：必须判播放页，不能判商品页/未知页。
+
+    真机日志（第7轮 S5~S9）：连续 5 步「未知页面」+ 兜底滑动 + 右滑，
+    全烧在同一个页面上。根因是两条判定互相打架：
+        「购买后确认收货」在 GOODS_WORDS 里 → _is_goods=True
+        → _on_player 里 `_is_goods → return False` → 播放页被排除
+        → goods 自己又因为本轮 goods_taps>=1 让位 → 没有一个页面认领 → unknown
+    """
+
+    ITEMS = [
+        ("）已成功领取599金币×", (120, 96)),
+        ("2006年西凤御藏（西凤..", (201, 576)),
+        ("假一赔十破损包退", (207, 613)),
+        ("爆款好物正在火热抢购中，性价", (208, 653)),
+        ("比超高，快去看看吧！", (202, 676)),
+        ("购买后确认收货再得199999金币", (207, 738)),
+    ]
+
+    def _items(self):
+        return [H.Item(t, c) for t, c in self.ITEMS]
+
+    def test_capsule_wins_over_weak_goods_word(self):
+        items = self._items()
+        self.assertTrue(ad_page._has_countdown_capsule(items))
+        self.assertFalse(ad_page._is_goods(items), "有结算胶囊时不该判商品页")
+        self.assertTrue(ad_page._on_player(items))
+
+    def test_still_goods_without_capsule(self):
+        items = [H.Item(t, c) for t, c in self.ITEMS[1:]]
+        self.assertTrue(ad_page._is_goods(items), "没有胶囊时收货文案仍是商品页证据")
+
+    def test_registry_picks_player(self):
+        from ad_flow import collect, engine
+        ad = engine.new_ad(7)
+        ad["goods_taps"] = 1                      # 本轮已经看过一个商品
+        frame = {"items": self._items(), "nodes": []}
+        with mock.patch.object(collect, "nodes", return_value=[]):
+            self.assertEqual(registry.match(frame, ad).NAME, "player")
