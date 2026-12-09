@@ -159,13 +159,26 @@ def prepare():
 
 
 def hard_recover(reason=""):
-    """终极大兜底：清后台重拉 App 并归位任务中心。
+    """终极大兜底：先不杀进程归位一次，不行才清后台重拉。
 
-    单条广告跑满预算不再结束整场，清一次后台把页面状态、卡死的 WebView、
-    黑掉的胶囊全部重置，然后接着做下一条。这里强制 CLEAN_START=True，不受参数影响。
+    退不回播放页多数只是页面栈错位，快手本身还活着、任务中心也在 ——
+    这种只要切回前台再点一次入口就能归位（3~4 秒）。
+    只有真的卡死（WebView 白屏、胶囊一直不出现、App 无响应）才需要杀进程冷启动，
+    那一步 12 秒，还会把这一条已经看的时长一起丢掉。
     """
-    global CLEAN_START
-    log.log("兜底重拉：清掉后台，重新打开快手（%s）" % (reason or "原因不明"),
+    global CLEAN_START, prepare
+    saved = CLEAN_START
+    log.log("兜底归位：先不清后台试一次（%s）" % (reason or "原因不明"), tag="WARN")
+    CLEAN_START = False
+    try:
+        if prepare():
+            log.log("没杀进程就归位了，接着做下一条", page="main", act="recover", tag="OK")
+            return True
+    except Exception:
+        pass
+    finally:
+        CLEAN_START = saved
+    log.log("归位失败，清后台重拉：重新打开快手（%s）" % (reason or "原因不明"),
             tag="ERR")
     saved = CLEAN_START
     CLEAN_START = True
