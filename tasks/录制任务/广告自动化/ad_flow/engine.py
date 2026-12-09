@@ -33,6 +33,21 @@ PAGE_WAIT = 0.15      # 每步认页前的小等。原来 0.5，但上一帧已�
                       # 这里再等半秒纯属重复；页面没渲染出来由"判出未知页就重采"兜
 
 
+def _last_resort(bundle):
+    """这一轮要作废之前的最后一搏：四种返回手段全用一遍。
+
+    常规退回是 corner-only 两层（只点 <），H5 里 < 退一层根本到不了播放页。
+    既然这一轮已经要判死、剩下的预算也留不住，不如把 H5 ×、左上箭头、右缘右滑、
+    source 里找按钮全试一次 —— 退回去了本轮继续跑，退不回去才认输。
+    """
+    log.log("退不回去，收摊前把全部返回手段试一遍", page="engine",
+            act="last_resort", tag="WARN")
+    ok = recover.recover("player", max_layers=8, bundle=bundle)
+    log.log("全套手段退回去了，本轮继续" if ok else "全套手段也没退回去，这轮放弃",
+            page="engine", act="last_resort", tag="OK" if ok else "ERR")
+    return ok
+
+
 def new_ad(round_no):
     """一条广告的账本。只有动作真的成功了才置位，失败只增 tries。"""
     return {
@@ -214,7 +229,8 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                     page="engine", act="cycle", tag="WARN")
             if ad["tries"][key] >= 2:
                 ad["errors"].append(key)
-                if not recover.recover("player", bundle=bundle):
+                if not recover.recover("player", bundle=bundle) \
+                        and not _last_resort(bundle):
                     return {"ok": False, "reason": "no_player", "ad": ad}
                 ad["route"].clear()
 
@@ -275,7 +291,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                                      max_layers=2, bundle=bundle)
             else:
                 ok = recover.recover("player", bundle=bundle)
-            if not ok:
+            if not ok and not _last_resort(bundle):
                 return {"ok": False, "reason": "no_player", "ad": ad}
             continue
 
@@ -307,13 +323,14 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 else:
                     ok = recover.recover("player", means=("corner",),
                                          allow_close=False, max_layers=2, bundle=bundle)
-                if not ok:
+                if not ok and not _last_resort(bundle):
                     return {"ok": False, "reason": "no_player", "ad": ad}
             elif n >= 3:
                 # 退回又回来第三次：这页真过不去，别再拿预算在它身上转
                 log.log("%s 退回去又回来了，这条不再耗在它身上"
                         % registry.label(page.NAME), tag="ERR")
-                return {"ok": False, "reason": "no_player", "ad": ad}
+                if not _last_resort(bundle):
+                    return {"ok": False, "reason": "no_player", "ad": ad}
             continue
 
         log.log("页面给了看不懂的结果：%r" % (res,), tag="ERR")
