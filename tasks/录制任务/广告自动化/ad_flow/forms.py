@@ -1140,6 +1140,7 @@ def _agree(nodes):
 # 每次只下滑这么多（基准 414x896）。原来一次滑 400pt，接近半屏 45%，
 # 真机上直接把中间那行必填项划出视野，等到提交才发现缺字段、又滑回来重填。
 # 宁可多滑一次，也不要跨过去。
+FORM_TIMEOUT = 30        # 表单页硬时限：填不完就走，别把一条广告全耗在这张表上
 SCROLL_DY = 250
 MAX_FORM_SCREEN = 6      # 一次只走 250pt，屏数上限跟着放宽
 
@@ -1231,7 +1232,15 @@ def do_form(ad=None):
 
     prev_sig = None
     stalled = 0
+    deadline = time.time() + FORM_TIMEOUT
     for screen in range(MAX_FORM_SCREEN + 1):
+        # 表单是广告主的私有页面，字段/必填规则常年变，滑不动、找不到提交钮、
+        # 键盘收不起来都会在这里干耗。30 秒拿不下就放手，让引擎退回去换下一条，
+        # 别等 6 屏 × 250pt 全滑完才认输（真机上耗过 40 多秒还没交出去）。
+        if time.time() > deadline:
+            log.log("表单 %d 秒没交成，直接退回去" % FORM_TIMEOUT,
+                    page="form", act="submit", tag="WARN")
+            return {"ok": False, "reason": "timeout", "filled": filled}
         nodes = collect.nodes()
         if not nodes and screen == 0:
             return {"ok": False, "reason": "no_source", "filled": filled}
