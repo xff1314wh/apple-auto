@@ -1218,8 +1218,9 @@ def do_form(ad=None):
                 return {"ok": True, "reason": "submitted", "filled": filled}
             log.log("提交钮在但缺：%s" % ("、".join(miss) or "手机号"),
                     page="form", act="submit", tag="WARN")
-        else:
-            log.log("本屏无提交钮，继续下滑", page="form", act="submit", tag="WARN")
+        elif scrolled == 0:
+            # 只在第一次说一句。连滑两次各喊一遍，真机上就是四条一模一样的行
+            log.log("没看到提交钮，往下滑找", page="form", act="submit", tag="WARN")
 
         if screen < MAX_FORM_SCREEN:
             if scrolled >= FORM_SCROLL_MAX:

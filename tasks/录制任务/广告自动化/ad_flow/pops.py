@@ -135,6 +135,7 @@ RULES = (
 )
 
 _TAP_GAP = 0.5
+_LAST_TAP = [None]      # 上次点的（kind,x,y）：连点同一个位置时不再重复喊
 
 # 出口按钮：一律靠 OCR 认，不点死坐标。同一串坐标换个页面就是别的按钮，
 # 页面上只要出现「查看课程详情」这句话就去点死坐标，点空算轻的，点到别的按钮
@@ -352,11 +353,17 @@ def dismiss(items, nodes=None, skip=()):
         actions.sleep(_TAP_GAP)
         actions.sleep(wait)
         return hit["kind"]
-    if hit["kind"] == "next_ad":
-        log.log("点「%s」接下一条广告 (%d,%d)" % ((hit["label"] or "")[:8], hit["x"], hit["y"]))
-    else:
-        log.log("弹窗「%s」→ 点「%s」(%d,%d)"
-                % (hit["kind"], (hit["label"] or "")[:10], hit["x"], hit["y"]))
+    key = (hit["kind"], int(hit["x"]), int(hit["y"]))
+    if key != _LAST_TAP[0]:
+        # 同一个弹窗连点只留第一行。后面引擎会补一句「点了 N 次页面没变」，
+        # 那一句才是结论，前面每帧喊一遍纯属刷屏。
+        if hit["kind"] == "next_ad":
+            log.log("点「%s」接下一条广告 (%d,%d)"
+                    % ((hit["label"] or "")[:8], hit["x"], hit["y"]))
+        else:
+            log.log("弹窗「%s」→ 点「%s」(%d,%d)"
+                    % (hit["kind"], (hit["label"] or "")[:10], hit["x"], hit["y"]))
+        _LAST_TAP[0] = key
     actions.tap(hit["x"], hit["y"])
     actions.sleep(_TAP_GAP)
     return hit["kind"]

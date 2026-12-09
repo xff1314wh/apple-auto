@@ -50,6 +50,7 @@ def _last_resort(bundle):
 
 def new_ad(round_no):
     """一条广告的账本。只有动作真的成功了才置位，失败只增 tries。"""
+    pops._LAST_TAP[0] = None      # 换条了，同一个弹窗的日志去重从头算
     return {
         "round": round_no,
         "entered": False,          # 已经点进广告（离开任务中心）
@@ -74,6 +75,7 @@ def new_ad(round_no):
         "next_n": 0,               # 同一个页面连着几步只会说"交回引擎"
         "next_at": None,            # 兜底页走到第几次（决定"浏览"还是"只返回"）
         "consult_tried": [],       # 已点过的咨询入口坐标（同一位置不点第二次）
+        "last_page": None,         # 上一步判出的页面（只在变化时打日志）
         "pop_n": {},               # 每个弹窗点了几次（点不动就止损）
         "pop_skip": (),            # 点了两次还没灭的弹窗类型，后面不再点它
         "src_budget": 2,           # 还能拉几次 source
@@ -215,12 +217,15 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         # 且距离上次动作不到 RENDER_WAIT"时补等重采，正常页面一步都不多等。
         if page.NAME == "unknown" and \
                 time.time() - ad.get("acted_at", 0) < RENDER_WAIT:
-            log.log("刚点完还认不出，可能没渲染完，再看一眼")
             actions.sleep(0.3)
             ad["dirty"] = True
             continue
         ad["route"].append(page.NAME)
-        log.log(registry.label(page.NAME))
+        # 同一个页面连着好几步时不再每步喊一遍：12 步里 10 行「广告播放页」，
+        # 真正有用的那几行会被挤到屏幕外。只在页面真的变了才打。
+        if ad.get("last_page") != page.NAME:
+            log.log(registry.label(page.NAME))
+            ad["last_page"] = page.NAME
 
         key = _cycle(ad)
         if key:

@@ -155,7 +155,6 @@ def act(frame, ad):
                 # 返回 done 交给 engine：countdown_zero 已置位，engine 会调
                 # next_flow 走换条状态机（它按帧决定再点 × 还是改走任务中心出口）。
                 # 这里返回 next 就是空转 —— 连续 player 不算横跳，能一直烧到爆预算。
-                log.log("同一颗胶囊刚点过，交给换条状态机")
                 time.sleep(1.0)
                 return "done"
             pos = _capsule_x(frame["items"])
@@ -178,7 +177,6 @@ def act(frame, ad):
             ad["left_dirty"] = True
             time.sleep(SEC_FALLBACK)
             return "next"
-        log.log("胶囊秒数还没出来，等渲染后重判")
         time.sleep(WAIT)
         return "next"
 
@@ -211,7 +209,6 @@ def _settle(ad, items):
         # 返回 done 交给 engine：countdown_zero 已置位，engine 会调
         # next_flow 走换条状态机（它按帧决定再点 × 还是改走任务中心出口）。
         # 这里返回 next 就是空转 —— 连续 player 不算横跳，能一直烧到爆预算。
-        log.log("同一颗胶囊刚点过，交给换条状态机")
         time.sleep(1.0)
         return "done"
     pos = _capsule_x(items)
@@ -256,7 +253,6 @@ def _wait_countdown(ad, sec):
         now = _seconds(items)
         if now is None:
             # 胶囊被挡住或没了：不再自己猜，回引擎重判（引擎在 OCR 判不出时才拉 source）
-            log.log("胶囊这一帧读不到，回引擎重新认页")
             return "next"
         if now <= 1:
             log.log("倒计时走完")

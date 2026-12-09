@@ -244,7 +244,6 @@ def open_consult(page):
             break
         time.sleep(1.5)
         after = collect.shot_items()
-        log.log("等会话出现 %d/2：%s" % (i + 1, "已进" if in_chat(after) else "还没"), page=PAGE, act="open")
     if in_chat(after):
         return send_text()
     log.log("点开后没进会话", page=PAGE, act="open")
