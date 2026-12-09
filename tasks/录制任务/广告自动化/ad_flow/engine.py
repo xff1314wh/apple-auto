@@ -235,7 +235,15 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 return {"ok": True, "reason": "finished", "ad": ad}
             log.log("%s 的事做完了，倒计时还没走完，回播放页" % registry.label(page.NAME),
                     page="engine", act="done")
-            if not recover.recover("player", bundle=bundle):
+            # 商品页退回去只认左上角 `<`，不给 × 也不给右滑：
+            # 商品页多半是被误判进来的，拿全套手段退会点到 H5 ×（78,71），
+            # 那一下把整条广告关掉，金币也一起没了（用户口径：回退只能 <）。
+            if page.NAME == "goods":
+                ok = recover.recover("player", means=("corner",), allow_close=False,
+                                     max_layers=2, bundle=bundle)
+            else:
+                ok = recover.recover("player", bundle=bundle)
+            if not ok:
                 return {"ok": False, "reason": "no_player", "ad": ad}
             continue
 
