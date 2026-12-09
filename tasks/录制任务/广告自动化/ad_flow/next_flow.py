@@ -33,7 +33,8 @@ _CENTER_PICK = ("去领取", "领福利", "看广告得金币", "立即领取", 
 # 「再看1个」浮层出现后最多等多久（浮层是动画弹出来的，太快判会漏）
 OVERLAY_WAIT = 3.0
 POLL = 0.35          # 每次重新采帧的间隔
-TAP_WAIT = 1.0       # 点完一个换条动作后等页面响应
+TAP_WAIT = 0.5       # 点完一个换条动作后等页面响应（原来 1.0，一轮换条点 3~4 次，
+                     # 白等 3 秒；点完下一轮循环本来就会立刻采帧看变化）
 NEW_CAPSULE_TIMEOUT = 8.0   # 点了"领取奖励"之后，等新广告胶囊渲染出来
 WHOLE_TIMEOUT = 40.0  # 整次换条的总上限，超了就是失败，交 main 清后台
 
@@ -185,7 +186,7 @@ def to_next(bundle=None, timeout=WHOLE_TIMEOUT):
         # ⑤ 其他页面：不是播放页，先回播放页（这是回退，不是换条手段）
         if saw_overlay:
             # 已经点过「领取奖励」但落到别的页面：给它渲染时间，别再乱退
-            actions.sleep(1.2)
+            actions.sleep(0.6)
             saw_overlay = False
             continue
         log.log("不在播放页，先回播放页再换条", page=PAGE, act="recover")

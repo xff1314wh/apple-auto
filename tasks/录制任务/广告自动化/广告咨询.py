@@ -122,9 +122,9 @@ def prepare():
     quick.ensure_session()
     ensure_unlocked()
     quick.open_app(TASK_BUNDLE, clean=CLEAN_START)
-    time.sleep(1.8)                     # 冷启动起稳
+    time.sleep(1.5)                     # 冷启动起稳
     quick.ensure_session()              # App 被杀后旧会话失效，必须重建
-    time.sleep(0.3)
+    time.sleep(0.2)
     actions.set_target(TASK_BUNDLE)
 
     # recover 只会往后退，进不去任务中心。入口是两个：
@@ -148,7 +148,7 @@ def prepare():
             pos = coords.get("center_red_ball")
             log.log("第 %d 次进任务中心：点红包球 %s" % (i, pos), page="main", act="prepare")
             actions.tap(*pos)
-        time.sleep(2.4)                    # H5 活动页加载
+        time.sleep(1.2)                    # H5 活动页加载
 
     frame = collect.frame(need_nodes=True, target_bundle=TASK_BUNDLE)
     if _is_center(frame["items"], frame["nodes"]):

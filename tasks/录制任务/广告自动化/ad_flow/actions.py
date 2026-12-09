@@ -12,6 +12,7 @@
 校验带 0.5 秒缓存：一段连续动作（点输入框→打字→收键盘）只查一次，不至于
 每个动作都多花一次 WDA 往返；engine 每步开头用 guard(force=True) 强制查一次。
 """
+import random
 import time
 
 import quick
@@ -20,6 +21,15 @@ from ad_flow import log
 TARGET = [None]          # 本轮目标 bundle；None = 不校验（单元测试 / 干跑）
 _TTL = 0.5
 _cache = [0.0, True]     # [查询时间, 结果]
+
+GAP_MIN, GAP_MAX = 0.08, 0.18  # 每个写操作后的随机拟人间隔（秒）
+# 原来 0.2~0.5：一条广告三十多个动作，光是这个间隔就吃掉 10 秒以上。
+# 现在整段流程的节奏已经靠"采帧看页面变没变"撑着，这点间隔纯属白等。
+
+
+def _gap():
+    """写操作后随机停 0.2~0.5s，拟人节奏；测试里 mock 掉不真睡。"""
+    time.sleep(random.uniform(GAP_MIN, GAP_MAX))
 
 
 def set_target(bundle_id):
@@ -105,6 +115,7 @@ def tap(x, y):
     if not guard():
         return False
     quick.tap2(int(x), int(y))
+    _gap()
     return True
 
 
@@ -119,13 +130,17 @@ def keys(text):
     if not guard():
         return False
     quick.keys(text)
+    _gap()
     return True
 
 
 def swipe(x1, y1, x2, y2, dur=0.3):
     if not guard():
         return False
-    quick.swipe2(int(x1), int(y1), int(x2), int(y2), dur)
+    # dur 入参按秒（0.3）；旧调用方传过毫秒（220），<5 当秒、否则按毫秒兼容
+    ms = int(dur * 1000) if dur < 5 else int(dur)
+    quick.swipe2(int(x1), int(y1), int(x2), int(y2), ms)
+    _gap()
     return True
 
 
@@ -133,6 +148,7 @@ def press_home():
     if not guard():
         return False
     quick.press_home()
+    _gap()
     return True
 
 
@@ -141,24 +157,24 @@ def back_gesture():
     if not guard():
         return False
     quick.go_back(448)
+    _gap()
     return True
 
 
 def fill_element(eid, text):
-    """清空元素再输入：H5 框只认真实按键，粘贴会丢事件。
+    """聚焦后真实键盘输入。
 
-    click → set_value("") → 原生 clear → keys(text)，四步都在前台校验之后。
+    H5 受控框的 set_value / clear 端点写不进前端值，还各耗一次 WDA 往返
+    （clear 实测 2.3s 无效），这里只保留 click 聚焦 → keys 整串。
     """
     if not guard():
         return False
     try:
         quick.click(eid)
-        quick.set_value(eid, "")
-        quick._req("POST", "/session/%s/element/%s/clear" % (quick.session(), eid),
-                   None, timeout=10)
     except Exception as exc:
-        log.log("清空输入框失败（%s），改为直接打字" % exc, page="guard", act="fill", tag="WARN")
+        log.log("聚焦输入框失败（%s），直接打字" % exc, page="guard", act="fill", tag="WARN")
     quick.keys(text)
+    _gap()
     return True
 
 

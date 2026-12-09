@@ -5,6 +5,7 @@
 """
 import io
 import re
+import time
 
 import quick
 import ocr as ocr_mod
@@ -17,15 +18,24 @@ except Exception:          # 没有 PIL 时顶部条识别降级为空串
 KUAISHOU_BUNDLES = {"com.kuaishou.nebula", "com.jiangjia.gif"}
 
 
-def shot_items():
-    """截图 + 整帧 OCR。失败返回空列表（调用方按“这一帧没读到”处理）。"""
+def shot():
+    """截一次图，返回 (OCR 条目, 图片字节)。失败给 ([], None)。
+
+    顶部胶囊和整帧判定本来各截一次图，一次要两秒多；退回流程每层都跑，
+    叠起来就是十几秒的"卡住"。截一次两边共用，省掉一半时间。
+    """
     data, err = quick.shot_bytes()
     if err or not data:
-        return []
+        return [], None
     try:
-        return ocr_mod.recognize(data)
+        return ocr_mod.recognize(data), data
     except Exception:
-        return []
+        return [], data
+
+
+def shot_items():
+    """截图 + 整帧 OCR。失败返回空列表（调用方按"这一帧没读到"处理）。"""
+    return shot()[0]
 
 
 def source_xml():
@@ -74,16 +84,18 @@ def nodes():
     return parse_nodes(source_xml())
 
 
-def zone_text():
+def zone_text(data=None):
     """单独识别顶部胶囊条（y 4.5%~12.5%，左侧 60% 宽，放大两倍）。
 
     整帧 OCR 会把胶囊和视频大字合并吞掉，这块裁出来才读得到。
+    :param data: 已有的截图字节；不传就现截一张。
     """
     if Image is None:
         return ""
-    data, err = quick.shot_bytes()
-    if err or not data:
-        return ""
+    if data is None:
+        data, err = quick.shot_bytes()
+        if err or not data:
+            return ""
     try:
         im = Image.open(io.BytesIO(data))
         w, h = im.size
@@ -105,6 +117,26 @@ def platform_of(bundle, target_bundle):
     return "third"
 
 
+_AB = [0.0, ""]          # [上次查询时间, bundleId]；2 秒内复用，省一次 WDA 往返
+
+
+def _bundle():
+    """当前前台 bundle，2 秒内复用上次结果。
+
+    engine 每步开头已经用 actions.guard(force=True) 查过一次前台，
+    frame() 里再查一次纯粹是重复往返（每次 0.2~0.4 秒，一条广告 12 步）。
+    """
+    now = time.time()
+    if _AB[1] and now - _AB[0] <= 2.0:
+        return _AB[1]
+    try:
+        bid = quick.active_bundle() or ""
+    except Exception:
+        bid = ""
+    _AB[:] = [now, bid]
+    return bid
+
+
 def frame(need_nodes=False, target_bundle=None):
     """抓齐一帧判定所需的数据。
 
@@ -114,7 +146,7 @@ def frame(need_nodes=False, target_bundle=None):
     """
     items = shot_items()
     src_nodes = nodes() if need_nodes else []
-    bundle = quick.active_bundle()
+    bundle = _bundle()
     return {
         "items": items,
         "nodes": src_nodes,

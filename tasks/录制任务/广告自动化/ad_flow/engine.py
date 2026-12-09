@@ -29,7 +29,8 @@ MAX_BACKGROUND = 3       # 同一条广告里切后台的次数上限
 VALID = ("next", "advanced", "done", "fail")
 
 RENDER_WAIT = 1.2     # 点完会跳页的动作之后，等页面渲染再采帧
-PAGE_WAIT = 0.5       # 每步认页之前先等一点，页面没渲染出来抓帧判了也是错
+PAGE_WAIT = 0.15      # 每步认页前的小等。原来 0.5，但上一帧已经过了渲染等待，
+                      # 这里再等半秒纯属重复；页面没渲染出来由"判出未知页就重采"兜
 
 
 def new_ad(round_no):
@@ -43,6 +44,7 @@ def new_ad(round_no):
         "detail_clicked": False,   # 播放页的详情入口已经点过了（只点一次）
         "left": None,              # 胶囊上读到的剩余秒数（只有播放页才可信）
         "left_dirty": True,        # 切过后台，秒数作废，下次到播放页重读
+        "acted_at": 0.0,           # 上一次动手的时间（判"刚点完就认不出"用）
         "goods_seen": set(),       # 点过的商品栏，防止重复点同一栏
         "goods_taps": 0,
         "sent": 0,                 # 已发出的咨询话术条数
@@ -146,7 +148,8 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         # 上一步发生过跳转 / 弹窗 / 切后台：页面还在加载，先等一轮渲染再采帧；
         # 稳态循环（next）才用短等，不白白堆时间。
         if ad.get("dirty"):
-            actions.sleep(RENDER_WAIT)
+            # 刚动作完只等 0.35s 就给一帧；剩下的靠下面"刚点完就判出未知页"重采兜住
+            actions.sleep(0.35)
             ad["dirty"] = False
         else:
             actions.sleep(PAGE_WAIT)
@@ -168,11 +171,21 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 return {"ok": True, "reason": "finished", "ad": ad}
             # 点完弹窗页面往往在跳转：立刻采帧会读到半渲染画面，判错页后
             # 就会走回退，回退里再点一次胶囊 ×（真机踩过"点了两次胶囊"）。
-            actions.sleep(RENDER_WAIT)
+            actions.sleep(0.4)
+            ad["acted_at"] = time.time()
             ad["dirty"] = True
             continue
 
         page = registry.match(frame, ad)
+        # 刚点完就判出未知页：十有八九是页面还在渲染（半帧上按钮没出来，
+        # 拿它当未知页处理就会去点 < 退回去，越退越乱）。这里只在"判出 unknown
+        # 且距离上次动作不到 RENDER_WAIT"时补等重采，正常页面一步都不多等。
+        if page.NAME == "unknown" and \
+                time.time() - ad.get("acted_at", 0) < RENDER_WAIT:
+            log.log("刚点完还认不出，可能没渲染完，再看一眼")
+            actions.sleep(0.3)
+            ad["dirty"] = True
+            continue
         ad["route"].append(page.NAME)
         log.log(registry.label(page.NAME))
 
@@ -192,6 +205,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
         # ③ 记账 + 分支
         if res == "advanced":
             ad["dirty"] = True
+            ad["acted_at"] = time.time()
             continue
 
         if res == "next":

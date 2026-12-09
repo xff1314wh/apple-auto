@@ -69,7 +69,7 @@ def _back_to_app(bundle):
             return True
         log.log("第 %d 次切回目标 App 未成功" % (i + 1), page=PAGE, act="back_to_app")
     actions.open_app(bundle)
-    time.sleep(1.6)
+    time.sleep(1.2)        # 重新拉起 App 后等它起稳（原来 1.6）
     ok = actions.bundle() == bundle
     log.log("目标 App 不在前台，已重新拉起" if ok else "重新拉起失败",
             page=PAGE, act="back_to_app", tag="OK" if ok else "ERR")
