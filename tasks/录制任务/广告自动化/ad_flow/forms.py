@@ -1084,7 +1084,11 @@ def _agree(nodes):
     return True
 
 
-MAX_FORM_SCREEN = 3
+# 每次只下滑这么多（基准 414x896）。原来一次滑 400pt，接近半屏 45%，
+# 真机上直接把中间那行必填项划出视野，等到提交才发现缺字段、又滑回来重填。
+# 宁可多滑一次，也不要跨过去。
+SCROLL_DY = 250
+MAX_FORM_SCREEN = 6      # 一次只走 250pt，屏数上限跟着放宽
 
 
 def do_form(ad=None):
@@ -1192,12 +1196,13 @@ def do_form(ad=None):
         if screen < MAX_FORM_SCREEN:
             if sig == prev_sig:
                 stalled += 1
-                if stalled >= 2:
+                if stalled >= 3:      # 一次只滑 250pt，同一批字段可能连滑两次才翻过去
                     break
             else:
                 stalled = 0
             prev_sig = sig
-            actions.swipe(207, 760, 207, 360, 0.25)
+            # 起点 710 不压到底部手势区；距离 250pt，滑完这一屏新字段不会整行跳过去
+            actions.swipe(207, 710, 207, 710 - SCROLL_DY, 0.25)
             time.sleep(0.5)
 
     return {"ok": False, "reason": "incomplete", "filled": filled}
