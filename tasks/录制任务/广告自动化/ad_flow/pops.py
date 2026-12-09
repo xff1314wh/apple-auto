@@ -72,6 +72,14 @@ RULES = (
     # 所以放在这里当异常兜底，页面自己不管
     {"kind": "quit", "any": ("确定要退出", "确认退出", "忍痛离开", "仍然离开"),
      "buttons": ("忍痛离开", "仍然离开", "确定退出", "确认退出", "确定", "退出"), "act": "text"},
+    # 详情页挽留层（"确定放弃学习机会吗"）：按钮是「继续浏览 / 查看课程详情」，
+    # 正确动作是点「继续浏览」留在页面上接着浏览。
+    # 原来这里只有 leave 规则、只认「确定放弃/忍痛离开」这类认输键，
+    # OCR 里根本没有那两个词 → 整条弹窗没人处理，落地页浏览直接废掉。
+    # 放在 leave 前面：先想办法留下来，留不下来才走后面的认输路径。
+    {"kind": "stay", "all": ("学习机会吗",),
+     "buttons": ("继续浏览", "继续观看", "继续阅读", "留在本页", "暂不离开"),
+     "act": "text"},
     {"kind": "leave", "any": ("忍痛离开", "确定放弃", "仍然离开", "确定离开"),
      "buttons": ("忍痛离开", "确定放弃", "仍然离开", "确定离开"), "act": "text"},
     # 协议弹窗只认「同意并继续」这类按钮；协议行文字（我已阅读…）归表单自己勾，
@@ -127,6 +135,17 @@ _EXIT_WORDS = _EXIT_MARKS + ("关闭", "取消", "返回", "我知道了", "知�
                              "close", "Close", "cancel", "Cancel", "dismiss")
 # 这些是"放弃这条广告"的认输键，归 leave / quit 规则管，出口规则绝不碰
 _EXIT_DENY = ("确定放弃", "忍痛离开", "仍然离开", "确定离开")
+# 按钮文字不带问号/感叹号，也不会一长串。标题句和按钮常常共用同一个词
+# （「确定放弃学习机会吗」vs 按钮「确定放弃」），子串匹配会把整行标题当按钮点，
+# 点在卡片正中、什么反应都没有 —— 真机就是这么卡住的。
+_TITLE_MARKS = ("吗", "？", "?", "！", "!")
+
+
+def _button_like(t):
+    t = (t or "").strip()
+    if not t or len(t) > 10:
+        return False
+    return not any(m in t for m in _TITLE_MARKS)
 
 
 def _is_allow(text):
@@ -154,7 +173,12 @@ def _rule_match(rule, items, nodes):
         blob = _text_of(items)
     if rule.get("all") and not all(k in blob for k in rule["all"]):
         return False
-    return any(k in blob for k in rule.get("any", ()))
+    # any 为空时不能再按 any() 求值：空元组的 any() 是 False，
+    # 只写了 all 的规则会永远匹配不上（stay 这条就是这么静默失效的）
+    any_words = rule.get("any", ())
+    if any_words and not any(k in blob for k in any_words):
+        return False
+    return True
 
 
 _OPEN_BTNS = ("打开", "Open", "继续", "允许")
@@ -254,7 +278,8 @@ def _button_of(rule, items):
         return int(it.center[0]), int(it.center[1]), it.text, "ocr"
     for kw in rule.get("buttons", ()):
         cands = [i for i in items
-                 if kw in (i.text or "") and not any(d in (i.text or "") for d in _ALLOW_DENY)]
+                 if kw in (i.text or "") and _button_like(i.text)
+                 and not any(d in (i.text or "") for d in _ALLOW_DENY)]
         if cands:
             it = min(cands, key=lambda i: len(i.text or ""))
             return int(it.center[0]), int(it.center[1]), it.text, "ocr"

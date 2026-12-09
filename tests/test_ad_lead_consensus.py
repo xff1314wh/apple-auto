@@ -193,7 +193,9 @@ class PopupRuleTest(unittest.TestCase):
                  H.Item("不允许", (110, 508)),
                  H.Item("允许", (300, 508))]
         kind, taps = self._dismiss(items)
-        self.assertEqual(kind, "location")
+        # sys_alert（按双按钮结构认）排在 location（按文案认）前面，两条都是点「允许」，
+        # 认哪条都算对。文案那条被 OCR 拆行搞死过，结构那条才是现在的主路径
+        self.assertIn(kind, ("location", "sys_alert"))
         self.assertGreaterEqual(taps[0][0], 200, "要选最右的「允许」")
 
 
