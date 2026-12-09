@@ -59,38 +59,101 @@ def in_chat(items):
     return "发送" in txt and ("输入" in txt or "解答" in txt)
 
 
-def send_text():
-    """在会话页发一句话术并读回确认，成功返回 True。"""
-    nodes = collect.nodes()
-    box = next((n for n in nodes
+# 会话页输入框的占位文字。百度/美团这类客服浮层底部只会写「请您输入...」，
+# 封闭 WebView 里读不到可用的输入框节点，只能按这行字定位。
+_INPUT_HINT = ("请您输入", "请输入", "输入消息", "说点什么", "输入内容", "聊聊")
+
+
+def _chat_box(nodes, items):
+    """会话页输入框位置：source 节点优先 → OCR 占位文字 → 死坐标兜底。
+
+    死坐标 chat_input=(107,826) 是按快手客服页量的；百度客服的输入框中心在
+    y≈866，照它点会点在框外空白上，键盘不弹，后面 keys 全打在空气里。
+    """
+    box = next((n for n in nodes or []
                 if n["type"] in ("XCUIElementTypeTextView", "XCUIElementTypeTextField")
                 and n["center"][1] > 700), None)
-    actions.tap(*(box["center"] if box else coords.get("chat_input")))
+    if box is not None:
+        return box["center"]
+    for it in items or []:
+        t = it.text or ""
+        if any(k in t for k in _INPUT_HINT) and it.center[1] > 700:
+            return it.center
+    return coords.get("chat_input")
+
+
+def _typed(nodes, text):
+    """输入框里到底有没有这句话。"""
+    for n in nodes or []:
+        if n["type"] in ("XCUIElementTypeTextView", "XCUIElementTypeTextField"):
+            if text[:6] and text[:6] in (n["value"] or ""):
+                return True
+    return False
+
+
+def send_text():
+    """在会话页发一句话术，成功返回 True。
+
+    两道校验，少一道就会出「日志写已发送、页面上一条都没有」：
+    ① 打完字先确认字真的进了输入框，没进就不点发送，重试一次；
+    ② 点完发送再确认会话气泡里出现了这句话。
+       旧版只判「输入框里没有这句话 = 发成功」，可字从来没打进去和打进去又发走
+       了，从输入框看一模一样 —— 于是空发也报成功（真机踩过：百度客服页，
+       日志「已发送咨询：这周还有名额吗？」，会话里只有客服那一句）。
+    """
     text = pick_text()
-    actions.keys(text)
-    # 把键盘收回去：键盘弹起时整页上移，发送键位置会变
+    typed_ok = False
+    for attempt in range(2):
+        nodes = collect.nodes()
+        items = collect.shot_items()
+        pos = _chat_box(nodes, items)
+        actions.tap(*pos)
+        time.sleep(0.6)
+        if not actions.keyboard_shown():
+            # H5 输入框第一次点常常只拿到焦点不弹键盘，再点一次才起
+            actions.tap(*pos)
+            time.sleep(0.6)
+        actions.keys(text)
+        time.sleep(0.4)
+        # source 读不到输入框（封闭 WebView）时，退回 OCR 看输入框那一条有没有字
+        if _typed(collect.nodes(), text) or \
+                any(text[:6] in (it.text or "") and it.center[1] > 780
+                    for it in collect.shot_items()):
+            typed_ok = True
+            break
+        log.log("字没进输入框（点的是 %d,%d），重来一次" % (int(pos[0]), int(pos[1])),
+                page=PAGE, act="send", tag="WARN")
+        if actions.keyboard_shown():
+            actions.tap(*coords.get("chat_kb_hide"))
+            time.sleep(0.6)
+    if not typed_ok:
+        log.log("输入框打不进字，这句不发", page=PAGE, act="send", tag="ERR")
+        return False
+
+    # 收键盘：键盘弹着时整页上移，发送键位置和收起后不一样
     actions.tap(*coords.get("chat_kb_hide"))
-    time.sleep(0.9)
+    time.sleep(1.0)
     nodes = collect.nodes()
-    send = next((n for n in nodes if (n["name"] or "").strip() in ("发送", "发送消息", "Send")), None)
+    send = next((n for n in nodes
+                 if (n["name"] or "").strip() in ("发送", "发送消息", "Send")), None)
     if send is not None:
-        pos = send["center"]
+        spos = send["center"]
     else:
         btn = hit(collect.shot_items(), ["发送", "Send"])
-        pos = btn.center if btn is not None else coords.get("chat_return")
-    actions.tap(*pos)
-    time.sleep(0.3)
-    # 发出去后输入框回到占位符；还留着话术说明没发成功
-    tail = collect.nodes()
-    box2 = next((n for n in tail
-                 if n["type"] in ("XCUIElementTypeTextView", "XCUIElementTypeTextField")
-                 and n["center"][1] > 400), None)
-    if box2 is not None and text[:6] in (box2["value"] or ""):
-        log.log("话术还留在输入框里，没发出去", page=PAGE, act="send")
-        return False
-    log.log("已发送咨询：%s" % text, page=PAGE, act="send")
-    time.sleep(0.15)
-    return True
+        spos = btn.center if btn is not None else coords.get("chat_return")
+    actions.tap(*spos)
+    time.sleep(0.5)
+
+    # 读回：只看输入框那条线以上，避免把还留在框里的文字当成气泡
+    for _ in range(3):
+        time.sleep(0.5)
+        txt = " ".join((i.text or "") for i in collect.shot_items()
+                       if i.center[1] < 700)
+        if text[:6] in txt:
+            log.log("已发送咨询：%s" % text, page=PAGE, act="send")
+            return True
+    log.log("点了发送，会话里没出现这句话，等于没发出去", page=PAGE, act="send", tag="ERR")
+    return False
 
 
 def open_consult(page):
