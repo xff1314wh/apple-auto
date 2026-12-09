@@ -273,10 +273,22 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                 log.log("这条广告卡在一个认不出来的页面上，跳过", tag="ERR")
                 return {"ok": False, "reason": "unknown_stuck", "ad": ad}
             log.log("%s 这页第 %d 次没搞成" % (registry.label(page.NAME), n))
-            if n >= 2:
+            if n == 2:
                 ad["errors"].append("%s 没能处理" % registry.label(page.NAME))
-                if not recover.recover("player", bundle=bundle):
+                if page.NAME == "consult":
+                    # 咨询点两次都没进去：这页别再抢页面，交给下游。
+                    # 否则每帧都判成咨询入口 → 又 fail → 又退 → 日志刷屏四遍。
+                    ad["consult_done"] = True
+                # 退回播放页只点左上角 <：咨询/列表多是 H5，点 × 会把整条广告
+                # 连金币一起关掉（用户口径：退回去只能按箭头）
+                if not recover.recover("player", means=("corner",), allow_close=False,
+                                       max_layers=2, bundle=bundle):
                     return {"ok": False, "reason": "no_player", "ad": ad}
+            elif n >= 3:
+                # 退回又回来第三次：这页真过不去，别再拿预算在它身上转
+                log.log("%s 退回去又回来了，这条不再耗在它身上"
+                        % registry.label(page.NAME), tag="ERR")
+                return {"ok": False, "reason": "no_player", "ad": ad}
             continue
 
         log.log("页面给了看不懂的结果：%r" % (res,), tag="ERR")
