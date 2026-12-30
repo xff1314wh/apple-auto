@@ -21,9 +21,11 @@ COORDS = {
     "center_red_ball": (47, 212),       # 信息流左上红包挂件（实测中心）
     "center_city_cancel": (127, 509),   # 城市切换询问：取消
     # —— 广告播放页 / 胶囊 ——
-    "player_capsule_x": (186, 78),      # 胶囊关闭 ×（OCR 读不到时的兜底）
+    "player_capsule_x": (174, 89),      # 胶囊关闭 ×（8100 实测：胶囊右端 × 中心）
     "player_capsule_y": (0, 78),        # 只用 y；x 由候选表给出
-    "player_consult_open": (207, 834),
+    # 这里曾经有一条 "player_consult_open": (207, 834)，本意是量播放页底部的咨询入口，
+    # 实际量到的是底部导航中间的「+」（真机 (207,845)，圆形按钮热区比它更宽）。
+    # 它从来没有调用点，已删除 —— 谁再照着 834 点下去就是发布页。
     # —— H5 容器 ——
     "h5_back": (31, 70),                # 左上箭头
     "h5_close": (78, 71),               # 次左 ×（关整页）
@@ -49,6 +51,9 @@ COORDS = {
     "promo_reward": (208, 515),
     # —— 空结果页 ——
     "empty_refresh": (207, 594),
+    # —— App Store ——
+    "appstore_get": (202, 239),          # 产品详情页蓝色「获取」钮（OCR 优先，坐标兜底）
+    "appstore_confirm_close": (385, 595),  # 底部安装确认弹窗右上灰色 ×（图形，OCR 读不到）
 }
 
 # 胶囊文字长短不同，× 落在两个候选 x 之一
@@ -60,7 +65,7 @@ CAPSULE_Y = 78
 # 例：chat_input 基准 y=826，iPhone SE（375×667）等比算成 615，
 # 但它真实位置是"距底边 70"，即 597 —— 差 18pt，点出去就是框外空白。
 # 这几个按"距底边多少"换算：返回一个基准 y，使得出口 scaled 之后正好落在 h-dy。
-BOTTOM_ANCHORED = {"chat_input", "chat_return", "player_consult_open"}
+BOTTOM_ANCHORED = {"chat_input", "chat_return"}
 
 
 def get(name):

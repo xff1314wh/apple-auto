@@ -62,7 +62,10 @@ def in_chat(items):
 
 # 会话页输入框的占位文字。百度/美团这类客服浮层底部只会写「请您输入...」，
 # 封闭 WebView 里读不到可用的输入框节点，只能按这行字定位。
-_INPUT_HINT = ("请您输入", "请输入", "输入消息", "说点什么", "输入内容", "聊聊")
+_INPUT_HINT = ("请您输入", "请输入", "输入消息", "说点什么", "输入内容", "聊聊",
+               # 快手原生客服会话页（海之声、装修、医美这类）底部只写这一句。
+               # 不收它就算页面被判成 chat，_chat_box() 也找不到输入框，话术发不出去。
+               "可详细描述", "详细描述您的问题")
 
 
 # 键盘上会出现的动作键名 / 数字键盘的字母标注，OCR 见到任意一个、且落在下半屏
@@ -149,51 +152,73 @@ def send_text():
     两道校验，少一道就会出「日志写已发送、页面上一条都没有」：
     ① 打完字先确认字真的进了输入框，没进就不点发送，重试一次；
     ② 点完发送再确认会话气泡里出现了这句话。
-       旧版只判「输入框里没有这句话 = 发成功」，可字从来没打进去和打进去又发走
-       了，从输入框看一模一样 —— 于是空发也报成功（真机踩过：百度客服页，
-       日志「已发送咨询：这周还有名额吗？」，会话里只有客服那一句）。
+
+    速度：collect.nodes() 每调一次要重新拉一遍 WDA source（实测 2~10 秒），
+    旧版一次发送拉了三次（判 location、判 typing、找发送键），光这一项就吃掉
+    20 秒上下。现在开头拉一次，之后一律先用同一帧 OCR 判断，只有 OCR 读不到
+    （封闭 WebView 没有文字渲染）才拉 source 兜底。
     """
     text = pick_text()
     typed_ok = False
+    nodes = collect.nodes()          # 唯一一次无条件 source
+    items = collect.shot_items()
     for attempt in range(2):
-        nodes = collect.nodes()
-        items = collect.shot_items()
+        if attempt:
+            # 上一轮点过输入框、打过字，节点结构可能变了，重试时重新拉一次
+            nodes = collect.nodes()
+            items = collect.shot_items()
         pos = _chat_box(nodes, items)
         actions.tap(*pos)
-        time.sleep(0.6)
-        if not _kb_open():
+        time.sleep(0.5)
+        items = collect.shot_items()
+        if not _kb_open(items):
             # H5 输入框第一次点常常只拿到焦点不弹键盘，再点一次才起
             actions.tap(*pos)
-            time.sleep(0.6)
+            time.sleep(0.5)
+            items = collect.shot_items()
         actions.keys(text)
-        time.sleep(0.4)
-        # source 读不到输入框（封闭 WebView）时，退回 OCR 看输入框那一条有没有字
-        if _typed(collect.nodes(), text) or \
-                any(text[:6] in (it.text or "") and it.center[1] > 780
-                    for it in collect.shot_items()):
+        time.sleep(0.35)
+        items = collect.shot_items()
+        # 先看 OCR：底部那一条出现了这句话就算真打进去了，省一次 source 往返
+        if any(text[:6] in (it.text or "") and it.center[1] > 720 for it in items):
+            typed_ok = True
+            break
+        # OCR 读不到（封闭 WebView）才拉 source 兜底
+        if _typed(collect.nodes(), text):
             typed_ok = True
             break
         log.log("输入失败（点击 %d,%d），重试" % (int(pos[0]), int(pos[1])),
                 page=PAGE, act="send", tag="WARN")
-        if _kb_open():
+        if _kb_open(items):
             actions.tap(*coords.get("chat_kb_hide"))
-            time.sleep(0.6)
+            time.sleep(0.5)
     if not typed_ok:
         log.log("无法输入，取消发送", page=PAGE, act="send", tag="ERR")
         return False
 
     # 收键盘：键盘弹着时整页上移，发送键位置和收起后不一样
     actions.tap(*coords.get("chat_kb_hide"))
-    time.sleep(1.0)
-    nodes = collect.nodes()
-    spos = _send_btn(nodes, collect.shot_items(), pos)
+    time.sleep(0.7)
+    items = collect.shot_items()
+    # 发送键：OCR 认得出「发送」就直接用；否则先看已拿到的 nodes，没有再拉 source
+    send_hit = hit(items, ["发送", "Send"])
+    if send_hit is not None:
+        spos = send_hit.center
+    else:
+        has_node_send = any(
+            ((n.get("name") or "") + " " + (n.get("value") or "")).strip()
+            in ("发送", "发送消息", "Send")
+            for n in (nodes or [])
+        )
+        src_nodes = nodes if has_node_send else collect.nodes()
+        spos = _send_btn(src_nodes, items, pos)
     log.log("点击发送 %s" % (tuple(int(v) for v in spos),), page=PAGE, act="send")
     actions.tap(*spos)
-    time.sleep(0.5)
+    time.sleep(0.45)
 
     # 读回：只看输入框那条线以上，避免把还留在框里的文字当成气泡
     for _ in range(3):
-        time.sleep(0.5)
+        time.sleep(0.45)
         txt = " ".join((i.text or "") for i in collect.shot_items()
                        if i.center[1] < 700)
         if text[:6] in txt:
@@ -201,7 +226,6 @@ def send_text():
             return True
     log.log("消息未发出（会话中未出现）", page=PAGE, act="send", tag="ERR")
     return False
-
 
 def open_consult(page):
     """进在线咨询：已在会话就发话术；否则找入口点开并等会话出现。
@@ -263,8 +287,7 @@ def close_appstore(items, nodes=None):
     """App Store 产品页 / 系统图库：只点「完成」，点完还在就返回 False。"""
     cands = [it for it in (items or []) if (it.text or "").strip() == "完成"]
     pos = min(cands, key=lambda it: it.center[1]).center if cands else None
-    if pos is None:
-        nodes = nodes if nodes is not None else collect.nodes()
+    if pos is None and nodes:
         pos = next((n["center"] for n in nodes
                     if n["type"] == "XCUIElementTypeButton" and "完成" in (n["name"] or "")), None)
     if pos is None:
@@ -273,7 +296,7 @@ def close_appstore(items, nodes=None):
     actions.tap(int(pos[0]), int(pos[1]))
     log.log("点击「完成」(%d,%d)" % (int(pos[0]), int(pos[1])),
             page="appstore", act="close")
-    time.sleep(0.6)
+    time.sleep(0.3)
     if _looks_appstore(collect.shot_items()):
         log.log("点击「完成」后未退出", page="appstore", act="close", tag="WARN")
         return False

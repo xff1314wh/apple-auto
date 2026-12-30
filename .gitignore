@@ -37,3 +37,16 @@ data/task_params.json
 
 # 锁屏密码：本地隐私，绝不上传
 data/unlock.json
+
+# 虚拟环境 / IDE / 辅助目录
+.venv/
+.idea/
+.superpowers/
+
+# 备份与外部守护日志
+*.bak
+sideloadlydaemon.log
+data/wda_sid*.bundle
+data/gui_error.log
+data/gui_state.json
+data/forwards.json

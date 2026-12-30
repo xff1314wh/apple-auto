@@ -1081,7 +1081,6 @@ class App:
         self._select(0)
         self.root.after(80, self._drain)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self._ensure_ocr_service()
 
     def _sync_devices(self):
         """枚举设备并分配槽位；没有设备时不报错，按单机默认槽位 0 继续。"""
@@ -1176,6 +1175,8 @@ class App:
             self._svc_state("运行中", "#0a7a52")
             return
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # 建引擎要读 1.6GB CUDA DLL，跑满一个核；挂 IDLE 优先级才不拖界面
+        creation |= getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         try:
             self.ocr_svc = subprocess.Popen(
@@ -1246,6 +1247,8 @@ class App:
         self.globals["ocr_device"] = code
         self.params[self.GLOBAL_KEY] = dict(self.globals)
         self._save_params()
+        if code == "service" and not ocr_service.available(timeout=0.2):
+            self._ensure_ocr_service()
         note = "（首帧约 10 秒预热，之后每帧约 0.1 秒）" if code == "gpu" else ""
         self._log(f"OCR 设备切到 {label}，下次启动任务生效{note}")
 
@@ -1784,6 +1787,10 @@ class App:
             self._save_params()
         self._log(f"\n>>> {op['group']} / {op['name']}", slot)
         self._log("    " + " ".join(str(c) for c in cmd[1:]), slot)
+        if (self.globals.get("ocr_device", "service") == "service"
+                and not ocr_service.available(timeout=0.2)):
+            self._log("正在启动 OCR 共享服务（首次约 2 秒）", slot)
+            self._ensure_ocr_service()
         extra = {"OCR_DEVICE": self.globals.get("ocr_device", "service"),
                  "OCR_SERVICE_PORT": str(ocr_service.PORT),
                  "OCR_SERVICE_FALLBACK": "gpu"}

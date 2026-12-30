@@ -5,24 +5,25 @@
       "steps": [
         {
           "task": "定向养号",
-          "minutes": 30.0,
-          "app": "nebula",
+          "minutes": 40.0,
+          "app": "kuaishou",
           "params": {
-            "keywords": "百度爱采购 知了爱学 惠采购",
+            "keywords": "百度爱采购 知了爱学 惠采购 美团商家",
             "videos": "10",
             "like_prob": "0.6",
             "comment_prob": "0.2"
           }
         },
         {
-          "task": "快手广告咨询",
-          "minutes": 30.0,
+          "task": "切换账号",
+          "minutes": 40.0,
           "app": "kuaishou",
           "params": {
             "keywords": "百度爱采购 美团商家 惠采购",
             "videos": "10",
             "like_prob": "0.6",
-            "comment_prob": "0.2"
+            "comment_prob": "0.2",
+            "clean_start": "on"
           }
         }
       ]
@@ -32,7 +33,7 @@
       "steps": [
         {
           "task": "首页浏览",
-          "minutes": 40.0,
+          "minutes": 20.0,
           "app": "nebula",
           "params": {
             "videos": "0",
@@ -43,7 +44,7 @@
         },
         {
           "task": "首页浏览",
-          "minutes": 40.0,
+          "minutes": 20.0,
           "app": "kuaishou",
           "params": {
             "videos": "0",

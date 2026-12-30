@@ -5,7 +5,8 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 
 base = fso.GetParentFolderName(WScript.ScriptFullName)
-py = "D:\python\pythonw.exe"
+py = base & "\.venv\Scripts\pythonw.exe"
+If Not fso.FileExists(py) Then py = "D:\python\pythonw.exe"
 If Not fso.FileExists(py) Then py = "pythonw.exe"
 
 If Not fso.FileExists(base & "\gui.py") Then

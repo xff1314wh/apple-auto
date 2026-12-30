@@ -14,12 +14,13 @@
 import re
 
 from ad_vocab import (
-    AGREEMENT_WORDS, CONSULT_ONLY, FIELD_NAME, FIELD_PHONE, FIELD_SKIP, FORM_FIELD_LABELS,
+    AGREEMENT_WORDS, CONSULT_BOOK, CONSULT_DIRECT, CONSULT_ONLY, FIELD_NAME,
+    FIELD_PHONE, FIELD_SKIP, FORM_FIELD_LABELS,
     FORM_SUBMIT_WORDS, GOODS_WORDS, LIST_FILTER_WORDS, LIVE_OCR_STRONG,
     LIVE_OCR_WEAK, LIVE_SOURCE_WORDS, LOGIN_WORDS, PAY_WORDS, RESUME_WORDS,
     ROW_TOL, SUBMIT_WORDS, WATCH_PROMO_WORDS, _APPSTORE_WORDS, _APP_CTA_WORDS,
-    _CAPSULE_COUNT_RE, _CHAT_WORDS, _DETAIL_ENDS, _EMPTY_WORDS, _KS_WEB_WORDS,
-    _LEAD_WORDS, _PHONE_WORDS, _RULES_WORDS, _TITLE_MARKS, _WELFARE_BTNS,
+    _CAPSULE_COUNT_RE, _CHAT_WORDS, _DETAIL_ENDS, _EMPTY_WORDS, _FORM_SIGNAL_WORDS,
+    _KS_WEB_WORDS, _LEAD_WORDS, _PHONE_WORDS, _RULES_WORDS, _TITLE_MARKS, _WELFARE_BTNS,
 )
 
 # ============ 外部数据源（由主流程注入）============
@@ -148,18 +149,36 @@ def _box_width(box):
         return 0.0
 
 
+def _has_form_signal(items):
+    """同屏有没有留资表单信号（手机号框 / 联系方式 / 请输入 / 留资话术等）。
+
+    用来区分预约/申请类按钮的两种身份：有这些信号时它是留资提交钮，不是客服咨询入口；
+    没有任何表单信号的落地页，预约钮才按咨询入口处理。
+    """
+    text = " ".join((it.text or "") for it in (items or []))
+    return any(w in text for w in _FORM_SIGNAL_WORDS)
+
+
 def _submit_cta(items, nodes):
     """证据一：屏内可见、文案命中表单提交主按钮；排除验证码 / 返回 / 下载 / 支付 / 咨询裸入口。"""
     def bad(text):
         t = (text or "").lower()
         if any(w.lower() in t for w in _EXCLUDE_SUBMIT_WORDS):
             return True
-        # 文案同时带咨询 / 预约 / 申请 / 了解详情，属于咨询裸入口，不是表单提交钮
-        return any(w.lower() in t for w in CONSULT_ONLY)
+        # 纯咨询词（立即咨询/在线咨询…）不是表单提交钮；预约/申请类词在有留资信号时
+        # 算提交钮（婚礼/教育留资页的「立即预约」），无信号时才当咨询裸入口排除。
+        if any(w.lower() in t for w in CONSULT_DIRECT):
+            return True
+        if any(w.lower() in t for w in CONSULT_BOOK) and not _has_form_signal(items):
+            return True
+        return False
 
     def good(text):
         t = (text or "").lower()
-        return any(k.lower() in t for k in FORM_SUBMIT_WORDS)
+        if any(k.lower() in t for k in FORM_SUBMIT_WORDS):
+            return True
+        # 有留资信号时，预约/申请类宽钮也是提交钮（封闭 WebView 抓不到 TextField 的兜底）
+        return _has_form_signal(items) and any(k.lower() in t for k in CONSULT_BOOK)
 
     # 输入区最上面那行提示："请输入手机号 / 请输入验证码"
     hint_y = None
@@ -303,7 +322,7 @@ def is_lead_form(items, nodes):
         return True
     if _submit_cta(items, nodes) is not None and any(
             [struct["label_pair"], struct["agreement"], struct["option_row"],
-             struct["ocr_hint"], struct["editable"] >= 1]):
+             struct["ocr_hint"], struct["contact_hint"], struct["editable"] >= 1]):
         return True
     return False
 
@@ -449,6 +468,25 @@ def _is_pay(items):
     """是否停在收银台 / 下单浮层。"""
     return hit(items or [], PAY_WORDS) is not None
 
+
+# 付费额外奖励挽留弹窗：「点击看5秒并付费 额外得30000金币」+ 主按钮「领取额外奖励」。
+# 顶部虽挂着上一条的结算胶囊残影，但中间这层模态弹窗不是播放页；认成播放页就会
+# 去点胶囊 ×，被弹窗遮罩拦住反复点空。出口在 pops（点「放弃奖励」），这里只做排除。
+_PAID_PROMPT_TITLE_RE = re.compile(r"看\s*\d+\s*秒并付费|跳转\s*\d+\s*秒并付费")
+_PAID_PROMPT_Y = (150, 620)   # 底部广告条也写「跳转N秒并付费…」，在 y>700，不算弹窗
+
+
+def _is_paid_prompt(items):
+    """是否压着付费额外奖励挽留弹窗（模态层，不是播放页）。"""
+    lo, hi = _PAID_PROMPT_Y
+    for it in items or []:
+        t = it.text or ""
+        if not (lo <= it.center[1] <= hi):
+            continue
+        if "领取额外奖励" in t or _PAID_PROMPT_TITLE_RE.search(t):
+            return True
+    return False
+
 _BARE_CONSULT = ("咨询", "咨询TA", "问客服")
 
 
@@ -473,7 +511,9 @@ def consult_cta(items):
 
     规则：裸「咨询」必须在屏幕右侧（x>320）且不在标题区（y>150）；
     带前缀的（立即咨询 / 免费预约 …）照旧直接认。
+    预约/申请类词在有留资表单信号时是提交钮，跳过，不当咨询入口。
     """
+    form_signal = _has_form_signal(items)
     for it in items or []:
         t = (it.text or "").strip()
         if not t or len(t) > 12:
@@ -482,7 +522,9 @@ def consult_cta(items):
             if it.center[0] < 320 or it.center[1] < 150:
                 continue
             return it
-        if any(w in t for w in CONSULT_ONLY if w not in _BARE_CONSULT):
+        if any(w in t for w in CONSULT_DIRECT if w not in _BARE_CONSULT):
+            return it
+        if not form_signal and any(w in t for w in CONSULT_BOOK):
             return it
     return None
 
@@ -518,6 +560,11 @@ def consult_entry(items, nodes=None):
         if not t or len(t) > 12:
             continue
         if not (t in _BARE_CONSULT or "咨询" in t):
+            continue
+        # 「电话咨询 / 拨打电话 / 打电话」不是留资入口：点下去会拉起系统电话 App
+        # 并弹「是否呼叫 400-xxx」，WDA 的 session 卡在等 App idle 上直接僵死，
+        # 之后所有 /session/... 请求全部超时（实测点一次，后面每次判活白等 60.8 秒）。
+        if any(w in t for w in _PHONE_WORDS):
             continue
         if any(w in t for w in _CONSULT_ORG):
             continue
@@ -559,13 +606,13 @@ def _is_goods(items):
     一屏出现 >=2 个价格标签就当商品页处理，只滑不点。
     """
     items = items or []
-    # 强证据：只有商品页才有的动作词，播放页上出现也不影响
-    if hit(items, _GOODS_STRONG) is not None:
-        return True
-    # 顶部挂结算胶囊 = 这就是播放页。弱证据（收货文案、价格签）在播放页上
-    # 一律当广告素材 / 金币任务文案，不算商品页
+    # 顶部挂胶囊（倒计时 / 结算态）= 播放页。下半屏带货词（主播严选 / 抢购 / 收货文案 /
+    # 价格签）都是广告素材，一律不算商品页——真点进商品详情页顶部不会有快手金币胶囊。
     if _has_countdown_capsule(items):
         return False
+    # 强证据：只有商品页才有的动作词
+    if hit(items, _GOODS_STRONG) is not None:
+        return True
     if hit(items, _GOODS_WEAK) is not None:
         return True
     prices = [it for it in items
@@ -581,6 +628,8 @@ def _on_player(items):
     在线咨询会话页顶部也挂「已成功领取xx金币」，先按会话特征排除。
     """
     if _is_pay(items) or _is_goods(items):
+        return False
+    if _is_paid_prompt(items):
         return False
     if _looks_rules(items):
         return False
@@ -719,9 +768,11 @@ def classify(items, nodes=None):
     # 先认列表，别被某条广告文案里的商品词带到"不点击、只等倒计时"的死路
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 3:
         return "aggregate"
-    # 商品广告 / 商品详情：有购买入口，不点任何东西，看完视频直接跳过
-    if hit(items, GOODS_WORDS) or _source_hit(nodes, GOODS_WORDS):
-        return "goods"
+    # 商品广告 / 商品详情：有购买入口，不点任何东西，看完视频直接跳过。
+    # 顶部挂胶囊（倒计时 / 结算态）= 播放页，带货词是素材，先排除——真商品详情页没有胶囊。
+    if not (_has_countdown_capsule(items) or _capsule_from_nodes(nodes)):
+        if hit(items, GOODS_WORDS) or _source_hit(nodes, GOODS_WORDS):
+            return "goods"
     # 留资表单页也常挂「请输入手机号码 / 我已阅读并同意」，有可填字段 + 提交按钮时
     # 不算登录墙，否则表单会被判成 login，只退不填。
     if (hit(items, LOGIN_WORDS) or _source_hit(nodes, LOGIN_WORDS)) \
@@ -756,7 +807,9 @@ def classify(items, nodes=None):
     # 之前卡在 >=2 上，这类页面全落 unknown 被空滑当死页处理。
     if sum(1 for it in items if any(k in (it.text or "") for k in _DETAIL_ENDS)) >= 1:
         return "aggregate"
-    elif hit(items, CONSULT_ONLY, skip_titles=True):
+    elif (hit(items, CONSULT_DIRECT, skip_titles=True) is not None
+          or (not _has_form_signal(items)
+              and hit(items, CONSULT_BOOK, skip_titles=True) is not None)):
         # 只认 OCR 看得见的文字：H5 的 DOM 里常留着一堆隐藏的「咨询」节点，
         # _source_hit 照样匹配得到，于是团购列表页也被判成咨询入口，
         # do_consult 再去点却 OCR 找不到按钮，白等两轮。真按钮一定看得见。
@@ -800,6 +853,10 @@ def identify(page):
     # 障碍层：只解障，一句转化都不做（收银台点错一下就是下单）
     if hit(items, PAY_WORDS) or _source_hit(nodes, PAY_WORDS):
         caps["blocked"] = "pay"
+        return caps
+    # 付费额外奖励挽留弹窗（模态层）：顶部胶囊只是残影，不能标成播放中，交弹窗分支处置。
+    if _is_paid_prompt(items):
+        caps["blocked"] = "popup"
         return caps
     if _appstore_nodes(nodes) or _looks_appstore(items):
         caps["blocked"] = "appstore"

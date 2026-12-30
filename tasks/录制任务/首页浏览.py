@@ -14,13 +14,16 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(ROOT, "core"))
+for _p in (HERE, os.path.join(ROOT, "core")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import quick
 import screen
 import ocr as ocr_mod
 import issue_checker as checker_mod
 from guard import IssueGuard
+import ks_common
 
 TASK_NAME = "首页浏览"
 APP_BUNDLES = {"kuaishou": "com.jiangjia.gif", "nebula": "com.kuaishou.nebula"}
@@ -37,13 +40,18 @@ FALLBACK_HOLD = 30.0         # 停留时长沿用养号方案：普通视频固�
 LIKE_PROB = 0.25             # 每条点赞概率
 POST_OPEN = 0.35
 TAP_GAP = 0.30
-SWIPE_FROM = (207, 720)      # 上滑：从下方拖到上方
-SWIPE_TO = (207, 240)
+# 上滑起点必须避开屏幕正中：底部导航中间的「+」圆心在 (207,845)，圆形按钮的
+# 可点热区比文字大一圈。起点原本放在 (207,720)，只要 swipe2 有一次只执行到
+# pointerDown 就返回（WDA 超时、session 被打断、广告页吃掉手势），手指就落在
+# 「+」正上方那片区域，容易把发布页打出来。x 挪到 160、y 抬到 660，两个方向都拉开。
+SWIPE_FROM = (160, 660)
+SWIPE_TO = (160, 240)
 SWIPE_MS = 320
 TAB_HOME = (43, 840)         # 底部「首页」，OCR 认不出时兜底
-# 底部「精选」兜底坐标（8100 真机实测）。普通快手的「首页」是关注页，
-# 算法推荐信息流在「精选」；极速版没有精选，只有首页/朋友。
-TAB_FEED_PT = {"com.jiangjia.gif": (125, 840)}
+# 底部兜底坐标（8100 真机实测）。极速版底部是 首页(≈37) / 朋友(≈121) / +(207) /
+# 消息(≈287) / 我(≈368)；普通快手的推荐流在「精选」。
+# 这里原来写 125 —— 那是「朋友」的位置，点下去进关注流，不是推荐首页。
+TAB_FEED_PT = {"com.jiangjia.gif": (43, 840)}
 C_BACK = (27, 60)            # 左上返回
 
 # 底部 tab 栏：普通快手 首页/精选/消息/我，极速版 首页/朋友/消息/我
@@ -75,83 +83,68 @@ _LOG_RULES = (
 
 
 def log(msg, tag=None):
-    txt = str(msg)
-    if tag is None:
-        if txt.strip().startswith(("---", "===")):
-            tag = "SEP"
-        else:
-            tag = next((t for t, words in _LOG_RULES if any(w in txt for w in words)), "INFO")
-    depth = max(0, (len(txt) - len(txt.lstrip(" "))) // 2)
-    print(f"[{time.strftime('%H:%M:%S')}] [{tag:<4}] {'  ' * depth}{txt.strip()}", flush=True)
+    print(ks_common.format_log(msg, tag=tag, rules=_LOG_RULES), flush=True)
 
 
 def shot_items():
-    data, err = quick.shot_bytes()
-    if err or not data:
-        return []
-    try:
-        return ocr_mod.recognize(data)
-    except Exception as e:
-        log(f"OCR 异常：{type(e).__name__}: {str(e)[:60]}")
-        return []
+    return ks_common.shot_items(quick, ocr_mod, log_fn=log)
 
 
 # ============ source 节点：右边点赞按钮按真实坐标点 ============
 def _src_nodes():
-    """拉一次 source 解析成节点表（pt 是设备真实坐标，不做换算）。"""
-    import tempfile
-    import xml.etree.ElementTree as ET
-    p = os.path.join(tempfile.gettempdir(), "home_browse_src.xml")
-    try:
-        quick.source(p)
-        root = ET.parse(p).getroot()
-    except Exception:
-        return []
-    out = []
-    for n in root.iter():
-        a = n.attrib
-        if "x" not in a or "y" not in a:
-            continue
-        try:
-            x = float(a["x"]); y = float(a["y"])
-            w = float(a.get("width", 0)); h = float(a.get("height", 0))
-        except ValueError:
-            continue
-        out.append({"type": a.get("type", ""), "name": a.get("name", ""),
-                    "value": a.get("value", ""), "label": a.get("label", ""),
-                    "pt": (x + w / 2.0, y + h / 2.0)})
-    return out
+    """内存拉取并解析 source 节点表（pt 是设备真实坐标，无临时文件竞态）。"""
+    return ks_common.src_nodes(quick)
+
+
+# 底部导航中间的「+」：圆心 (207,845)，圆形大按钮的热区上下左右都外扩
+# （实测 800~890 都算，长按就是录制/发布入口）。任何动作只要落进这块就不点 ——
+# 会拉起相机页，WDA 直接没响应，比点歪一个 tab 严重得多。
+_PLUS_X = (167, 247)
+_PLUS_Y = 800
+
+
+def _in_plus_zone(x, y):
+    return _PLUS_X[0] <= x <= _PLUS_X[1] and y >= _PLUS_Y
+
+
+def _safe_tap(x, y, why=""):
+    """带「+」熔断的点击，坐标是 414*896 基准。返回 False = 被拦下没点。"""
+    x, y = int(x), int(y)
+    if _in_plus_zone(x, y):
+        log("拦下点击 (%d,%d)%s：落在底部「+」热区，不执行" % (x, y, why), "WARN")
+        return False
+    quick.tap2(x, y)
+    return True
 
 
 def _tap_pt(pos):
     """按设备真实坐标点击：反算回 414 基准再走 tap2（8101 没有 /touch/perform）。"""
-    quick.tap2(*screen.inv(pos))
+    _safe_tap(*screen.inv(pos))
 
 
-def _right_btn(kind):
+def _right_btn(kind, items=None):
     """右侧竖排按钮（LIKE/COMMENT/COLLECT/SHARE）真实坐标，返回 (x, y, node) 或 None。"""
-    for n in _src_nodes():
-        if n["name"] == kind or n["name"].startswith(kind):
-            return (n["pt"][0], n["pt"][1], n)
-    return None
+    return ks_common.right_btn(quick, kind, items)
 
 
 # ============ 页面判断 ============
 def _fingerprint(items):
-    return "|".join(sorted((it.text or "") for it in items))[:200]
+    return ks_common.fingerprint(items)
 
 
 def _is_live(items):
-    text = " ".join((it.text or "") for it in items).lower()
-    return any(w.lower() in text for w in LIVE_WORDS)
+    return ks_common.is_live(items, LIVE_WORDS)
 
 
 def _bottom_tab(items, words):
-    """底部 tab 栏（y >= 780）里命中 words 的那一项。"""
+    """底部 tab 栏（y >= 780）里命中 words 的那一项；屏幕正中的「+」一票否决。"""
     for it in items:
         t = (it.text or "").replace(" ", "").strip()
-        if t in words and it.center[1] >= 780:
-            return it
+        if t not in words or it.center[1] < 780:
+            continue
+        if _in_plus_zone(it.center[0], it.center[1]):
+            continue            # 这是「+」，不是任何 tab
+        return it
     return None
 
 
@@ -180,15 +173,7 @@ def _in_feed(items=None):
 
 
 def _tap_back_arrow():
-    pos = None
-    for n in _src_nodes():
-        if "nav back" in (n["name"] or "") and n["pt"][0] < 120 and n["pt"][1] < 160:
-            pos = n["pt"]
-            break
-    if pos:
-        _tap_pt(pos)
-    else:
-        quick.tap2(*C_BACK)
+    ks_common.tap_back_arrow(quick, screen, fallback_pt=C_BACK, tap_fn=_tap_pt)
     time.sleep(0.5)
 
 
@@ -200,7 +185,7 @@ def goto_home():
         if tab is not None:
             if tab.text.strip() != "精选":
                 log("底部没有「精选」，退用「首页」页签", "WARN")
-            quick.tap2(int(tab.center[0]), int(tab.center[1]))
+            _safe_tap(int(tab.center[0]), int(tab.center[1]))
             time.sleep(0.8)
             return _in_feed()
         if _in_feed(items):
@@ -213,10 +198,10 @@ def goto_home():
     items = shot_items()
     tab = _feed_tab(items)
     if tab is not None:
-        quick.tap2(int(tab.center[0]), int(tab.center[1]))
+        _safe_tap(int(tab.center[0]), int(tab.center[1]))
         time.sleep(0.8)
         return _in_feed()
-    quick.tap2(*TAB_FEED_PT.get(KUAISHOU_BUNDLE, TAB_HOME))
+    _safe_tap(*TAB_FEED_PT.get(KUAISHOU_BUNDLE, TAB_HOME))
     time.sleep(0.8)
     return _in_feed()
 
@@ -344,6 +329,7 @@ def main():
         quick.open_app(KUAISHOU_BUNDLE, clean=FRESH_START)
         time.sleep(3.0)
         quick.ensure_session()
+    quick.set_target_bundle(KUAISHOU_BUNDLE)
 
     yh = _yanghao()
     if yh:

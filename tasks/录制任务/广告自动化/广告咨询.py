@@ -53,7 +53,8 @@ def _unlock_pin():
     if pin:
         return pin
     try:
-        cfg = json.load(open(os.path.join(ROOT, "data", "unlock.json"), encoding="utf-8"))
+        with open(os.path.join(ROOT, "data", "unlock.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
     except Exception:
         return ""
     pins = cfg.get("pins") or {}
@@ -62,7 +63,8 @@ def _unlock_pin():
         return str(pins[udid]).strip()
     slot = None
     try:
-        reg = json.load(open(os.path.join(ROOT, "data", "devices.json"), encoding="utf-8"))
+        with open(os.path.join(ROOT, "data", "devices.json"), encoding="utf-8") as f:
+            reg = json.load(f)
         for d in reg:
             if d.get("udid") == udid:
                 slot = d.get("slot")
@@ -126,6 +128,7 @@ def prepare():
     quick.ensure_session()              # App 被杀后旧会话失效，必须重建
     time.sleep(0.2)
     actions.set_target(TASK_BUNDLE)
+    quick.set_target_bundle(TASK_BUNDLE)
 
     # recover 只会往后退，进不去任务中心。入口是两个：
     #   「我」页的「做任务兑好礼」，或发现页左上角的红包悬浮球。
@@ -192,6 +195,41 @@ def hard_recover(reason=""):
         CLEAN_START = saved
 
 
+# ============ 落盘统计 ============
+ADS_LOG = os.path.join(ROOT, "data", "logs", "ads.jsonl")
+
+
+def _record_ad_stats(round_no, bundle, r, elapsed_s, log_path=None):
+    """把每条广告结果追加写入 JSONL，供后续统计页面卡点/耗时/成功率。"""
+    ad = (r or {}).get("ad") or {}
+    if not ad:
+        return
+    rec = {
+        "ts": round(time.time(), 3),
+        "slot": getattr(quick, "SLOT", "") or "0",
+        "bundle": bundle,
+        "round": round_no,
+        "ok": bool(r.get("ok")),
+        "reason": r.get("reason") or "",
+        "elapsed_s": round(float(elapsed_s), 2),
+        "steps": len(ad.get("route") or []),
+        "route": list(ad.get("route") or []),
+        "consult_done": bool(ad.get("consult_done")),
+        "form_done": bool(ad.get("form_done")),
+        "countdown_zero": bool(ad.get("countdown_zero")),
+        "background": int(ad.get("background") or 0),
+        "src_used": max(0, 2 - int(ad.get("src_budget", 2))),
+        "errors": list(ad.get("errors") or [])[:5],
+    }
+    path = log_path or ADS_LOG
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 # ============ 一轮 ============
 def run_ad(round_no):
     """一条广告 = 一次引擎跑完。
@@ -201,6 +239,7 @@ def run_ad(round_no):
     log.banner("========== 第 %d 轮开始 ==========" % round_no)
     ensure_unlocked()
     actions.set_target(TASK_BUNDLE)
+    quick.set_target_bundle(TASK_BUNDLE)
     if not actions.guard(force=True):
         if not actions.bundle():
             log.log("无法读取前台 App，结束本轮", page="main", act="round", tag="ERR")
@@ -208,7 +247,10 @@ def run_ad(round_no):
         log.log("无法切回目标 App，跳过本轮", page="main", act="round", tag="ERR")
         return "timeout"
 
+    t0 = time.time()
     r = engine.run_ad(TASK_BUNDLE, round_no)
+    elapsed = time.time() - t0
+    _record_ad_stats(round_no, TASK_BUNDLE, r, elapsed)
     ad = r.get("ad") or {}
     log.banner("========== 第 %d 轮结束：%s（%d 步）=========="
                % (round_no, log.plain(r.get("reason")), len(ad.get("route") or [])),

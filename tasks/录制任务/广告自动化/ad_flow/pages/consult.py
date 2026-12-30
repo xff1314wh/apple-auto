@@ -38,13 +38,27 @@ def _in_real_chat(items):
     return "发送" in txt and ("输入" in txt or "解答" in txt)
 
 
+# 快手原生客服会话页（海之声助听器、装修、医美这类）底部没有「发送」键，
+# 只有一行占位「可详细描述您的问题~」。这类页 _in_real_chat 认不出来，
+# 于是被 consult 抢走，把底部那颗「电话咨询」当入口点了 —— 点下去跳系统电话、
+# 弹「是否呼叫 400-xxx」，WDA session 卡死（真机实测）。
+# 输入框占位符只在真会话页出现，落地页的「在线客服」按钮不会写这一整句，用它最干净。
+_COMPOSER_HINTS = ("可详细描述您的问题", "可详细描述", "输入消息", "请输入消息")
+
+
+def _has_composer(items):
+    txt = " ".join((it.text or "") for it in items or [])
+    return any(h in txt for h in _COMPOSER_HINTS)
+
+
 def match(frame, ad):
     items = frame["items"]
     if ad.get("consult_done"):           # 咨询已经做过，这页别再抢，交给下游页面
         return False
     if _has_countdown_capsule(items):    # 还在播放页：咨询是广告挂件，不能点
         return False
-    if _in_real_chat(items):             # 已经在会话页，让 chat 去发话术
+    if _in_real_chat(items) or _has_composer(items):
+        # 已经在会话页，让 chat 去发话术；这里再点会把页面的电话咨询按钮点掉
         return False
     if _is_pay(items) or _looks_appstore(items):
         return False

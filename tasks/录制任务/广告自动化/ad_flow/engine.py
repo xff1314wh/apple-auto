@@ -338,7 +338,7 @@ def run_ad(bundle, round_no=1, budget=AD_BUDGET):
                     return {"ok": False, "reason": "no_player", "ad": ad}
             continue
 
-        log.log("页面返回未知状态" % (res,), tag="ERR")
+        log.log("页面返回未知状态：%s" % (res,), tag="ERR")
         ad["errors"].append("页面给了看不懂的结果")
         return {"ok": False, "reason": "bad_return", "ad": ad}
 

@@ -29,15 +29,73 @@ BASE = f"http://127.0.0.1:{PORT}"
 
 
 def _run(cmd, timeout=30):
+    """跑子命令。返回码非 0 也算失败，把 stderr 末行带出来。
+
+    以前只看 stdout：`python -m pymobiledevice3` 模块没装时 stdout 是空的，
+    调用方拿到空字符串就当成「没设备」，报"未发现设备"，把真正原因吞掉。
+    """
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              encoding="utf-8", errors="replace").stdout or ""
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            lines = (r.stderr or "").strip().splitlines()
+            tail = lines[-1][:160] if lines else "rc=%d" % r.returncode
+            return f"__ERR__ rc={r.returncode}: {tail}"
+        return r.stdout or ""
     except Exception as e:
         return f"__ERR__ {type(e).__name__}: {e}"
 
 
 def _opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _root():
+    """仓库根目录（tasks/通用/wda_up.py 往上两级）。"""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _sid_file():
+    """sessionId 文件，规则必须跟 core/quick.py 的 SID_FILE 完全一致。"""
+    name = "wda_sid.txt" if PORT == 8100 else "wda_sid_%d.txt" % PORT
+    return os.path.join(_root(), "data", name)
+
+
+def _status_alive(timeout=3):
+    """/status 只看转发层是否应答，不能当 runner 活着的证据。"""
+    try:
+        with _opener().open(BASE + "/status", timeout=timeout) as r:
+            body = r.read().decode("utf-8", "replace")
+        return '"state" : "success"' in body or '"state":"success"' in body
+    except Exception:
+        return False
+
+
+def _start_session(timeout=15):
+    """建一个 WDA session 并把 sid 写回文件（跟 core/quick.py 的 start() 同规则）。
+
+    重启 runner 后旧 sid 一定失效，不重建就拿不到任何经 session 的端点，
+    wda_ok() 会一直判死，循环空转到超时。
+    """
+    payload = {"capabilities": {"alwaysMatch": {}}}
+    req = urllib.request.Request(BASE + "/session", data=json.dumps(payload).encode(), method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with _opener().open(req, timeout=timeout) as r:
+            resp = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except Exception:
+        return ""
+    sid = ""
+    if isinstance(resp.get("value"), dict):
+        sid = resp["value"].get("sessionId") or ""
+    sid = sid or resp.get("sessionId") or ""
+    if sid:
+        try:
+            with open(_sid_file(), "w", encoding="utf-8") as f:
+                f.write(sid)
+        except Exception:
+            pass
+    return sid
 
 
 def port_open(port, host="127.0.0.1", timeout=1.0):
@@ -54,18 +112,51 @@ def port_open(port, host="127.0.0.1", timeout=1.0):
 
 
 def wda_ok(timeout=4):
+    """WDA 是不是真的能干活。
+
+    只探 /status 不够：转发僵死、后面的 runner 内部卡住时，/status 照样回
+    "state": "success"（它不查设备，转发层直接应答），ensure() 就会误判成
+    "已就绪"，任务启动后第一个 /session/... 请求就挂死，表现是 socket 一直等。
+    所以除了 /status，再探一个必须经过 session 才能应答的端点。
+    """
     try:
         with _opener().open(BASE + "/status", timeout=timeout) as r:
             body = r.read().decode("utf-8", "replace")
-            return '"state" : "success"' in body or '"state":"success"' in body
+    except Exception:
+        return False
+    if '"state" : "success"' not in body and '"state":"success"' not in body:
+        return False
+
+    # 探针别用 /wda/locked：iOS 锁屏时这个端点会挂住等设备状态，一直等到超时，
+    # 「手机锁着」就被误判成「runner 死了」，ensure() 去重启 runner，重启完手机
+    # 还是锁着、再探又超时——表现就是反复拉起、反复退出，越查越乱。
+    # /wda/device 也不行（pymobiledevice3 的 DVT 转发上没有这个端点，恒 404）。
+    # /wda/activeAppInfo 锁屏时照样应答（前台报 SpringBoard），实测 0.2~0.4s，
+    # 它只证明「session 路由能通到 runner」，不牵扯设备锁屏状态。
+    try:
+        with open(_sid_file(), "r", encoding="utf-8") as f:
+            sid = f.read().strip()
+    except Exception:
+        return True
+    if not sid:
+        return True
+
+    try:
+        with _opener().open(BASE + "/session/%s/wda/activeAppInfo" % sid, timeout=timeout) as r2:
+            return r2.status == 200
     except Exception:
         return False
 
 
+_LAST_USBMUX_ERR = ""
+
+
 def usbmux_devices():
-    """返回 usbmux 看到的设备列表（dict 列表）；失败返回 None。"""
+    """返回 usbmux 看到的设备列表（dict 列表）；失败返回 None 并把原因留在 _LAST_USBMUX_ERR。"""
+    global _LAST_USBMUX_ERR
     out = _run([PY, "-m", "pymobiledevice3", "usbmux", "list"], timeout=25)
     if "__ERR__" in out:
+        _LAST_USBMUX_ERR = out
         return None
     out = out.strip()
     if not out:
@@ -88,7 +179,7 @@ def device_online(retries=3, delay=1.0, verbose=True):
                 return True, "OK"
             last = "设备不在 usbmux 列表里"
         else:
-            last = "usbmux 查询失败"
+            last = "usbmux 查询失败（%s）" % (_LAST_USBMUX_ERR or "无输出")
         if i < retries - 1:
             if verbose:
                 print(f"[wda:{PORT}] 未发现设备，重试 {i + 1}/{retries - 1} ...", flush=True)
@@ -179,6 +270,15 @@ def ensure_forward(target_local, target_device, label):
 
 
 def launch_runner():
+    """冷启动 runner。
+
+    先 terminate 再 launch：手机上旧 runner 还活着（只是 session 卡住）时直接
+    launch，会变成两个 xctrunner 抢同一个 bundle，iOS 通常把后起的那个杀掉，
+    现象就是「拉起来了、立刻又退出」。terminate 失败不用管（本来就没有）。
+    """
+    _run([PY, "-m", "pymobiledevice3", "developer", "dvt",
+          "terminate", XCTRUNNER, "--udid", UDID], timeout=30)
+    time.sleep(1.0)
     _run([PY, "-m", "pymobiledevice3", "developer", "dvt",
           "launch", XCTRUNNER, "--udid", UDID], timeout=60)
 
@@ -198,10 +298,54 @@ def ensure(force=False, verbose=True):
         say("已就绪")
         return True
 
-    # WDA 不通：先清掉本机这条可能僵死的转发，再重起
+    # ── 普通检查：只读。不杀转发、不拉 runner ──
+    # 以前这里「探活失败就重启 runner」，而普活的端点又会被锁屏拖超时，
+    # 于是「手机锁着」被当成「runner 死了」→ 每跑一次检查 WDA 就被重启一遍，
+    # 重启完手机还锁着，下一次检查再判死、再重启，越查越乱。
+    # 检查就该只是看一眼：能通则返回，不能通只补轻量的那一半。
+    if not force:
+        if wda_ok():
+            say("已就绪")
+            return True
+
+        if _status_alive():
+            # 转发活着，只是 session 拿不到——先重建 session，不动 runner
+            say("转发在、session 不通，重建 session")
+            sid = _start_session()
+            if sid and wda_ok(timeout=4):
+                say("已就绪（session 已重建）")
+                return True
+            say("WDA 在，但 session 建不起来：手机锁屏 / 正在播广告 / DDI 掉了")
+            say("      先解锁屏幕，或双击 挂载DDI.bat。确定要重启 WDA 请加 --force")
+            return False
+
+        # 转发进程自己没应答（USB 抖过、线碰过）→ 只重建转发，手机上 runner 不动
+        say("转发没应答，只重建转发（不碰 runner）")
+        my_pid = port_pid()
+        if my_pid:
+            say(f":{PORT} 由 pid {my_pid} 占着但不应答，清掉")
+            kill_pid(my_pid)
+            time.sleep(0.8)
+        kill_my_forwards()
+        time.sleep(0.5)
+        ok, detail = ensure_forward(PORT, 8100, "WDA")
+        say(detail)
+        if not ok:
+            return False
+        ok2, detail2 = ensure_forward(MJPEG, 9100, "MJPEG")
+        if verbose:
+            say(detail2)
+        if wda_ok(timeout=4):
+            say("转发重建完成，runner 仍存活")
+            return True
+        say("转发重建了，runner 仍不响应。要重启 runner 请加 --force")
+        return False
+
+    # ── --force：用户明确要求全量重启 runner ──
+    say("强制重启 runner")
     my_pid = port_pid()
     if my_pid:
-        say(f":{PORT} 由 pid {my_pid} 占用但没响应，清理后重启")
+        say(f":{PORT} 由 pid {my_pid} 占着，清掉")
         kill_pid(my_pid)
         time.sleep(0.8)
     kill_my_forwards()
@@ -219,12 +363,15 @@ def ensure(force=False, verbose=True):
 
     say("启动 runner ...")
     launch_runner()
+    # runner 重启后旧 sid 必然失效，必须重建 session 才能验证它真的活了
     for i in range(14):
         time.sleep(1)
-        if wda_ok(timeout=3):
-            say(f"就绪（等待 {i + 1}s）")
-            return True
-    say("runner 起来了但 WDA 没响应，可能是 WDA 卡住，再试一次 --force")
+        if _status_alive():
+            _start_session()
+            if wda_ok(timeout=3):
+                say(f"就绪（等待 {i + 1}s）")
+                return True
+    say("runner 起来了但 WDA 没响应。手机重启过的话，先双击 挂载DDI.bat 再试")
     return False
 
 
@@ -245,6 +392,13 @@ def main():
     PORT = a.port or 8100
     MJPEG = a.mjpeg or (9100 + max(0, PORT - 8100))
     BASE = f"http://127.0.0.1:{PORT}"
+    print("[wda:%d] python=%s" % (PORT, sys.executable))
+    try:
+        import importlib.metadata as _md
+        _ver = _md.version("pymobiledevice3")
+    except Exception as _e:
+        _ver = "读不到（%s）" % type(_e).__name__
+    print("[wda:%d] pymobiledevice3=%s" % (PORT, _ver))
     ok = ensure(force=a.force)
     print("OK" if ok else "FAILED")
     return 0 if ok else 1

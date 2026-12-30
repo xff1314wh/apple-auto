@@ -53,16 +53,28 @@ def _seconds(items):
     return int(m.group(1)) if m else None
 
 
-def _capsule_x(items):
-    """胶囊右上角那个 × 的位置。
+def _capsule_x(items, nodes=None):
+    """胶囊右上角 × 的位置。
 
-    胶囊宽度随文案变（「18s后可领取765金币×」和「已成功领取531金币×」都不一样），
-    所以不能写死坐标，按这条 OCR 的右边界往回退 8 像素。
+    ① source 原生节点优先：胶囊是快手原生控件，节点 frame 就是胶囊本身，
+       不会被背景广告大字撑宽。
+    ② OCR 兜底：OCR 常把胶囊白字和视频背景大字连成一条，框被撑宽；
+       这种右边界不可信，框宽超过 130pt 就按固定兜底点，不再拿框边当 ×。
     """
+    if nodes:
+        cap = _capsule_from_nodes(nodes)
+        if cap and cap.get("box"):
+            nx, ny, nw, nh = cap["box"]
+            return int(nx + nw - 12), int(ny + nh / 2)
     cap = _capsule_item(items)
     if cap is None or not cap.box:
         return coords.get("player_capsule_x")
     xs = [p[0] for p in cap.box]
+    wide = max(xs) - min(xs) > 130
+    has_x = any(x in (cap.text or "") for x in ("×", "✕", "✖"))
+    # 框里读到 × 就说明 × 在框内，右端可信；只有框被背景大字撑宽、又读不到 × 时才兜底。
+    if wide and not has_x:
+        return coords.get("player_capsule_x")
     return int(max(xs) - 8), int(cap.center[1])
 
 
@@ -80,21 +92,25 @@ def _detail_target(items):
 
 
 def match(frame, ad):
+    ad.pop("_src_nodes", None)
     items = frame["items"]
     if _on_player(items) or hit(items, RESUME) is not None:
         return True
     # OCR 被广告大字压住时，用 source 原生胶囊节点兜底（大字压不住 source）。
     # 会话 / 商品 / 支付页顶部也可能挂胶囊，先按这些特征排除。
-    nodes = frame.get("nodes") or collect.nodes()
-    ad["_src_nodes"] = nodes
+    nodes = frame.get("nodes") or collect.nodes_with_budget(ad)
     if _capsule_from_nodes(nodes) is None:
         return False
     if hit(items, _CHAT_WORDS) is not None:
         return False
-    return not (_is_goods(items) or _is_pay(items))
+    if _is_goods(items) or _is_pay(items):
+        return False
+    ad["_src_nodes"] = nodes
+    return True
 
 
 def act(frame, ad):
+    matched_nodes = ad.pop("_src_nodes", None)
     # ① 先把详情点掉（每条广告只点一次，点完回来倒计时接着走）
     if not ad.get("detail_clicked"):
         btn = _detail_target(frame["items"])
@@ -114,7 +130,7 @@ def act(frame, ad):
                 # 一发现前台是京东/淘宝就把人拉回快手，15 秒实际只待了几秒（真机踩过）。
                 time.sleep(dwell)
                 actions.activate(actions.target())
-                log.log("浏览结束，已返回快手" % dwell)
+                log.log("浏览结束，已返回快手（停留 %d 秒）" % dwell)
                 time.sleep(0.6)
                 ad["left_dirty"] = True
                 return "advanced"
@@ -132,10 +148,12 @@ def act(frame, ad):
     #    还是 19，一圈 20 秒，转到预算烧光还在打「等它走完再点」。
     sec = _seconds(frame["items"])
     node_cap = None
+    avail_nodes = frame.get("nodes") or matched_nodes
     if sec is None:
-        # OCR 被广告大字挡住、读不到时才拉 source 精细判
-        nodes = frame.get("nodes") or collect.nodes()
-        node_cap = _capsule_from_nodes(nodes)
+        # OCR 被广告大字挡住、读不到时才拉 source 精细判（优先复用 match 刚拿到的节点）
+        if not avail_nodes:
+            avail_nodes = collect.nodes_with_budget(ad)
+        node_cap = _capsule_from_nodes(avail_nodes)
         if node_cap is not None:
             m = _SEC.search(node_cap["text"] or "")
             sec = int(m.group(1)) if m else None
@@ -157,7 +175,7 @@ def act(frame, ad):
                 # 这里返回 next 就是空转 —— 连续 player 不算横跳，能一直烧到爆预算。
                 time.sleep(1.0)
                 return "done"
-            pos = _capsule_x(frame["items"])
+            pos = _capsule_x(frame["items"], avail_nodes)
             if pos is not None and n < 2:
                 ad["capsule_taps"] = n + 1
                 if cap is not None:
@@ -184,7 +202,7 @@ def act(frame, ad):
     ad["left_dirty"] = False
 
     if sec <= 1:
-        return _settle(ad, frame["items"])
+        return _settle(ad, frame["items"], avail_nodes)
 
     return _wait_countdown(ad, sec)
 
@@ -198,7 +216,7 @@ def _more_seconds(items):
     return 0
 
 
-def _settle(ad, items):
+def _settle(ad, items, nodes=None):
     """倒计时已经走完：点胶囊 × 接下一条，点不到就交引擎收尾。"""
     ad["countdown_zero"] = True
     cap = _capsule_item(items)
@@ -211,7 +229,7 @@ def _settle(ad, items):
         # 这里返回 next 就是空转 —— 连续 player 不算横跳，能一直烧到爆预算。
         time.sleep(1.0)
         return "done"
-    pos = _capsule_x(items)
+    pos = _capsule_x(items, nodes)
     if pos is not None and n < 2:
         ad["capsule_taps"] = n + 1
         if cap is not None:
@@ -249,7 +267,7 @@ def _wait_countdown(ad, sec):
     items = None
     while time.time() < end:
         time.sleep(POLL)
-        items = collect.shot_items()
+        items = collect.shot_items(y_range=(0.03, 0.70))
         now = _seconds(items)
         if now is None:
             # 胶囊被挡住或没了：不再自己猜，回引擎重判（引擎在 OCR 判不出时才拉 source）
@@ -270,4 +288,4 @@ def _wait_countdown(ad, sec):
             end = max(end, time.time() + min(extra, MAX_WAIT))
             log.log("提示再看 %d 秒，继续等待" % extra)
     log.log("等待 %d 秒仍未归零，停止等待" % min(sec, MAX_WAIT))
-    return _settle(ad, items or collect.shot_items())
+    return _settle(ad, items or collect.shot_items(y_range=(0.03, 0.70)))

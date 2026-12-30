@@ -34,9 +34,43 @@ def shot():
         return [], data
 
 
-def shot_items():
-    """截图 + 整帧 OCR。失败返回空列表（调用方按"这一帧没读到"处理）。"""
-    return shot()[0]
+def _rescale_items(items, y0, y1):
+    """把裁剪图上识别出的 OcrItem y 坐标还原回 414×896 全屏基准。"""
+    span = y1 - y0
+    base_y = y0 * 896.0
+    out = []
+    for it in items or []:
+        cx, cy = it.center
+        new_box = [[p[0], base_y + p[1] * span] for p in (it.box or [])]
+        out.append(ocr_mod.OcrItem(it.text, (cx, base_y + cy * span), new_box, it.score))
+    return out
+
+
+def shot_items(y_range=None):
+    """截图 + OCR。y_range=(y0, y1) 时只裁纵向 ROI 区域并还原全屏坐标。"""
+    if y_range is None or Image is None:
+        return shot()[0]
+    y0, y1 = y_range
+    if not (0.0 <= y0 < y1 <= 1.0):
+        return shot()[0]
+    data, err = quick.shot_bytes()
+    if err or not data:
+        return []
+    try:
+        im = Image.open(io.BytesIO(data))
+        w, h = im.size
+        top, bot = int(h * y0), int(h * y1)
+        if bot <= top:
+            return ocr_mod.recognize(data)
+        crop = im.crop((0, top, w, bot))
+        buf = io.BytesIO()
+        crop.save(buf, format="PNG")
+        return _rescale_items(ocr_mod.recognize(buf.getvalue()), y0, y1)
+    except Exception:
+        try:
+            return ocr_mod.recognize(data)
+        except Exception:
+            return []
 
 
 def source_xml():
@@ -106,6 +140,16 @@ def parse_nodes(xml):
 def nodes():
     """解析当前页面 source，返回可见节点列表。"""
     return parse_nodes(source_xml())
+
+
+def nodes_with_budget(ad=None):
+    """受 ad['src_budget'] 约束的 source 拉取；保持零参调用 nodes() 兼容测试打桩。"""
+    if ad is not None:
+        rem = ad.get("src_budget", 2)
+        if rem <= 0:
+            return []
+        ad["src_budget"] = rem - 1
+    return nodes()
 
 
 def zone_text(data=None):

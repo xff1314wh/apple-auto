@@ -1,5 +1,6 @@
 """WDA HTTP 控制台。用法: python quick.py <action> [args]"""
 import base64
+import http.client
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -49,21 +51,69 @@ def _session_dead(resp):
     return ("invalid session id" in s) or ("Session does not exist" in s)
 
 
+_HTTP_TLS = threading.local()
+
+
+def _conn_for(base, timeout):
+    """返回当前线程复用的 HTTPConnection；BASE 或端口变化时自动重连。"""
+    u = urllib.parse.urlsplit(base)
+    host = u.hostname or "127.0.0.1"
+    port = u.port or (443 if u.scheme == "https" else 80)
+    key = (u.scheme, host, port)
+    cached = getattr(_HTTP_TLS, "conn", None)
+    if cached is not None and cached[0] == key:
+        conn = cached[1]
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+        return conn, True, key
+    if cached is not None:
+        try:
+            cached[1].close()
+        except Exception:
+            pass
+    cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    conn = cls(host, port, timeout=timeout)
+    _HTTP_TLS.conn = (key, conn)
+    return conn, False, key
+
+
+def _drop_conn():
+    cached = getattr(_HTTP_TLS, "conn", None)
+    if cached is not None:
+        try:
+            cached[1].close()
+        except Exception:
+            pass
+        _HTTP_TLS.conn = None
+
+
 def _send_once(method, path, payload, timeout):
     data = json.dumps(payload).encode() if payload is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method)
+    headers = {"Connection": "keep-alive"}
     if data:
-        req.add_header("Content-Type", "application/json")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=timeout) as r:
+        headers["Content-Type"] = "application/json"
+    u = urllib.parse.urlsplit(BASE)
+    prefix = u.path.rstrip("/")
+    req_path = prefix + path if prefix else path
+    for attempt in (0, 1):
+        conn, reused, _ = _conn_for(BASE, timeout)
+        try:
+            conn.request(method, req_path, body=data, headers=headers)
+            r = conn.getresponse()
             body = r.read().decode("utf-8", "replace")
+            if r.status >= 400:
+                return {"error": f"HTTP {r.status}: {body[:400]}"}
             return json.loads(body) if body else {}
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")
-        return {"error": f"HTTP {e.code}: {body[:400]}"}
-    except Exception as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        except (http.client.RemoteDisconnected, BrokenPipeError,
+                ConnectionResetError, ConnectionAbortedError) as e:
+            _drop_conn()
+            if reused and attempt == 0:
+                continue
+            return {"error": f"{type(e).__name__}: {e}"}
+        except Exception as e:
+            _drop_conn()
+            return {"error": f"{type(e).__name__}: {e}"}
 
 
 def _req(method, path, payload=None, timeout=40, _retried=False):
@@ -83,20 +133,23 @@ BUNDLE_FILE = SID_FILE + ".bundle"
 
 
 def session():
-    return open(SID_FILE, encoding="utf-8-sig").read().strip()
+    with open(SID_FILE, encoding="utf-8-sig") as f:
+        return f.read().strip()
 
 
 def bound_bundle():
     """当前 session 创建时绑定的 bundleId；空串表示不绑定（能操作任意前台 App）。"""
     try:
-        return open(BUNDLE_FILE, encoding="utf-8-sig").read().strip()
+        with open(BUNDLE_FILE, encoding="utf-8-sig") as f:
+            return f.read().strip()
     except Exception:
         return ""
 
 
 def _write_bound(bundle):
     try:
-        open(BUNDLE_FILE, "w", encoding="utf-8").write(bundle or "")
+        with open(BUNDLE_FILE, "w", encoding="utf-8") as f:
+            f.write(bundle or "")
     except Exception:
         pass
 
@@ -127,7 +180,8 @@ def start(bundle=""):
     sid = sid or r.get("sessionId")
     if not sid:
         return {"error": r}
-    open(SID_FILE, "w", encoding="utf-8").write(sid)
+    with open(SID_FILE, "w", encoding="utf-8") as f:
+        f.write(sid)
     _write_bound(bundle)
     return {"session": sid}
 
@@ -367,7 +421,8 @@ def shot(path):
         b64 = b64.get("data", "")
     if not b64:
         return {"error": r}
-    open(path, "wb").write(base64.b64decode(b64))
+    with open(path, "wb") as f:
+        f.write(base64.b64decode(b64))
     return {"saved": path}
 
 
@@ -384,7 +439,8 @@ def shot_bytes():
 
 def source(path):
     r = _req("GET", f"/session/{session()}/source", timeout=25)
-    open(path, "w", encoding="utf-8").write(r.get("value", ""))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(r.get("value", ""))
     return {"saved": path, "len": len(r.get("value", ""))}
 
 
@@ -754,9 +810,14 @@ def open_app(bundle, clean=False):
 
 
 def is_locked():
-    """设备是否处于锁屏状态。查不到时返回 None。"""
+    """设备是否处于锁屏状态。查不到时返回 None。
+
+    `/wda/locked` 在 iOS 18 上会偶发挂死：同一时刻 /status 只要 0.05 秒就回来，
+    它却一直不响应。默认 40 秒会被放大成"任务卡在启动"（ensure_unlocked 调两次
+    + prepare 一次，最坏 120 秒），所以这里单独压到 3 秒，查不到就当未知。
+    """
     sid = session()
-    r = _req("GET", f"/session/{sid}/wda/locked")
+    r = _req("GET", f"/session/{sid}/wda/locked", timeout=3)
     v = r.get("value")
     return v if isinstance(v, bool) else None
 

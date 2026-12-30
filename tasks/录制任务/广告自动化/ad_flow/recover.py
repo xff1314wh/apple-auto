@@ -139,7 +139,7 @@ def recover(target="player", *, max_layers=8, bundle=None,
 
         zone = collect.zone_text(shot)
         if _reached(target, items, zone):
-            log.log("已到达 %s（顶部胶囊在）" % (zone[:16], target),
+            log.log("已到达 %s（顶部胶囊在 %s）" % (target, zone[:16]),
                     page=PAGE, act="done", tag="OK")
             return True
 

@@ -25,13 +25,16 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(ROOT, "core"))
+for _p in (HERE, os.path.join(ROOT, "core")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import quick
 import screen
 import ocr as ocr_mod
 import issue_checker as checker_mod
 from guard import IssueGuard
+import ks_common
 
 # ============ 参数设定（顶部直接改，也可由 GUI 命令行覆盖） ============
 DEFAULT_ROUNDS = 10          # 跑多少个搜索词后停（0=一直跑）
@@ -106,8 +109,6 @@ TAB_VIDEO = (106, 114)        # 搜索结果「视频」tab（纯封面网格）
 FIRST_CARD = (110, 330)       # 视频tab首条封面，点进播放页
 # 播放页互动栏
 C_BACK = (27, 60)             # 左上返回
-C_LIKE = (382, 442)           # 点赞爱心
-C_COMMENT = (382, 500)        # 评论气泡
 C_COMMENT_INPUT = (207, 840)  # 评论面板底部输入框
 C_COMMENT_CLOSE = (382, 280)  # 评论面板右上 ×
 C_COMMENT_SEND = (355, 830)   # 评论发送按钮（键盘右下，红色发送）
@@ -154,26 +155,12 @@ def log(msg, tag=None):
 
     级别按内容自动归类，也可显式传 ERR / WARN / PAGE / ACT / OK / SEP / INFO。
     """
-    txt = str(msg)
-    if tag is None:
-        if txt.strip().startswith(("---", "===", ">>>")):
-            tag = "SEP"
-        else:
-            tag = next((t for t, words in _LOG_RULES if any(w in txt for w in words)), "INFO")
-    depth = max(0, (len(txt) - len(txt.lstrip(" "))) // 2)
-    print(f"[{time.strftime('%H:%M:%S')}] [{tag:<4}] {'  ' * depth}{txt.strip()}", flush=True)
+    print(ks_common.format_log(msg, tag=tag, rules=_LOG_RULES), flush=True)
 
 
 def shot_items():
     """截图并识别，返回 OcrItem 列表；失败返回空列表。"""
-    data, err = quick.shot_bytes()
-    if err or not data:
-        return []
-    try:
-        return ocr_mod.recognize(data)
-    except Exception as e:
-        log(f"OCR 异常：{type(e).__name__}: {str(e)[:60]}")
-        return []
+    return ks_common.shot_items(quick, ocr_mod, log_fn=log)
 
 
 # ---- MJPEG 后台抓帧：时间浮层只在按住期间短暂存在，必须从屏幕流里抓帧，松手后单张截图抓不到 ----
@@ -237,23 +224,43 @@ def _mj_pump():
             conn = resp = None; time.sleep(0.3)
 
 
+_MJ_STARTED = False
+
+
 def _mj_start():
+    global _MJ_STARTED
+    if _MJ_STARTED:
+        return
+    _MJ_STARTED = True
     threading.Thread(target=_mj_pump, daemon=True).start()
 
 
+# 底部商家推荐卡（如「百度爱采购」卡）特征：没有「相关搜索」行，靠这些卡面文案判
+_AD_CARD_WORDS = ("查看详情", "万人感兴趣", "尽在爱采购", "点击查看更多好物")
+
+
 def _is_ad(items):
-    """广告页判据：底部带「相关搜索 · xxx」行，或画面出现独立的「广告」小标签。"""
+    """广告页判据：底部「相关搜索 · xxx」行、独立「广告/赞助/推广」标签，或推荐卡文案。"""
     text = " ".join(getattr(it, "text", "") or "" for it in items)
     if "相关搜索" in text:
+        return True
+    if any(w in text for w in _AD_CARD_WORDS):
         return True
     return any((getattr(it, "text", "") or "").strip() in ("广告", "赞助", "推广")
                for it in items)
 
 
+# 进度条拖动用的 x。绝不能取屏幕正中：底部导航中间那个「+」圆心 (207,845)、
+# 半径约 30，原来按住的是 (207,826) —— 就在圆里，按住 0.8 秒等于长按发布键，
+# 会拉起相机页，WDA 直接没响应。挪到左侧空白段（约 15% 进度处）。
+SEEK_X0 = 60
+SEEK_X1 = 80
+
+
 def _seek_drag(drag_y):
     # 单请求完整手势：压住进度条→短停→极小右移→停留调出浮层→松开。
-    dx0, dy = int(screen.sx(207)), int(screen.sy(drag_y))
-    dx1 = int(screen.sx(227))
+    dx0, dy = int(screen.sx(SEEK_X0)), int(screen.sy(drag_y))
+    dx1 = int(screen.sx(SEEK_X1))
     acts = [{"type": "pointer", "id": "finger1", "parameters": {"pointerType": "touch"},
              "actions": [
                  {"type": "pointerMove", "duration": 0, "x": dx0, "y": dy},
@@ -308,7 +315,7 @@ def _read_timecode(since_ts):
 
 def _fingerprint(items):
     """当前页简单指纹，用于返回时判断页面是否有变化。"""
-    return "|".join(sorted(getattr(it, "text", "") for it in items))[:200]
+    return ks_common.fingerprint(items)
 
 
 # 直播页识别特征词（OCR 命中即判直播：不看完播、不互动，直接切走）
@@ -343,8 +350,7 @@ def _is_third_party(items=None):
 
 
 def _is_live(items):
-    text = " ".join(getattr(it, "text", "") or "" for it in items).lower()
-    return any(w.lower() in text for w in LIVE_OCR_WORDS)
+    return ks_common.is_live(items, LIVE_OCR_WORDS)
 
 
 def escape_to_kuaishou():
@@ -535,112 +541,132 @@ def watch_one():
 
 
 def _src_nodes():
-    """拉一次 source 解析成节点表（pt 是设备真实坐标，不做换算）。"""
-    import tempfile
-    import xml.etree.ElementTree as ET
-    p = os.path.join(tempfile.gettempdir(), "yh_src.xml")
-    try:
-        quick.source(p)
-        root = ET.parse(p).getroot()
-    except Exception:
-        return []
-    out = []
-    for n in root.iter():
-        a = n.attrib
-        if "x" not in a or "y" not in a:
-            continue
-        try:
-            x = float(a["x"]); y = float(a["y"])
-            w = float(a.get("width", 0)); h = float(a.get("height", 0))
-        except ValueError:
-            continue
-        out.append({"type": a.get("type", ""), "name": a.get("name", ""),
-                    "value": a.get("value", ""), "label": a.get("label", ""),
-                    "pt": (x + w / 2.0, y + h / 2.0)})
-    return out
+    """内存拉取并解析 source 节点表（pt 是设备真实坐标，不做换算；无文件竞态）。"""
+    return ks_common.src_nodes(quick)
 
 
 def _tap_pt(pos):
-    """按设备真实坐标点击。
-
-    8101 的 WDA 没有 /wda/touch/perform（直接 404），quick.tap 会静默失败，
-    所以统一走 tap2 的 element 通道：坐标先反算回 414 基准，出口由 tap2 再缩放，
-    同一比例下数值不变，但能拿到 tap2 的自愈重试。
-    """
-    quick.tap2(*screen.inv(pos))
+    """按设备真实坐标点击：反算回 414 基准再走 tap2。"""
+    ks_common.tap_pt(quick, screen, pos)
 
 
-def _right_btn(kind):
-    """右侧竖排按钮（LIKE/COMMENT/COLLECT/SHARE）真实坐标，返回 (x, y, node) 或 None。
+def _right_btn_by_ocr(kind, items):
+    return ks_common.right_btn_by_ocr(kind, items)
 
-    8101 上点赞在 y=455、评论在 y=525，按 414×896 等比缩放只算出 420 / 475，
-    评论会直接点空。这里按 source 的 name 取真实位置，常量只做兜底。
-    """
-    for n in _src_nodes():
-        if n["name"] == kind or n["name"].startswith(kind):
-            return (n["pt"][0], n["pt"][1], n)
-    return None
+
+def _right_btn(kind, items=None):
+    """右侧竖排按钮（LIKE/COMMENT/COLLECT/SHARE）真实坐标，返回 (x, y, node) 或 None。"""
+    return ks_common.right_btn(quick, kind, items)
+
+
+# 评论面板输入框占位词：读到任一即说明面板真的弹出来了
+_COMMENT_PANEL_HINTS = ("发条有爱评论", "说点什么", "说点友好的", "友善评论", "说句暖心话")
+
+
+def _comment_panel_open(items):
+    text = " ".join((it.text or "") for it in items)
+    return any(w in text for w in _COMMENT_PANEL_HINTS)
 
 
 def do_like():
-    """概率点赞；已赞过的不重复点。"""
+    """概率点赞；已赞过的不重复点；按钮定位不到就跳过，不盲点右侧常量。"""
     if not ENABLE_LIKE or random.random() > LIKE_PROB:
         return
-    hit = _right_btn("LIKE")
-    if hit:
+    items = shot_items()
+    hit = _right_btn("LIKE", items)
+    if not hit:
+        log("点赞按钮没定位到，跳过点赞")
+        return
+    blob = ""
+    if hit[2]:
         blob = (hit[2]["value"] or "") + (hit[2]["label"] or "") + (hit[2]["name"] or "")
         if "未点赞" not in blob:
             log("这条已经点过赞，跳过")
             return
-        _tap_pt((hit[0], hit[1]))
-    else:
-        quick.tap2(*C_LIKE)
+    _tap_pt((hit[0], hit[1]))
     time.sleep(TAP_GAP)
     log("已点赞")
 
 
+def _find_comment_input(items):
+    """定位评论面板底部输入框，优先 OCR 占位文字，其次固定基准坐标。"""
+    for it in items or []:
+        t = (it.text or "").strip()
+        if any(w in t for w in _COMMENT_PANEL_HINTS) and it.center[1] >= 720:
+            return (int(it.center[0]), int(it.center[1]))
+    return C_COMMENT_INPUT
+
+
+def _find_comment_send(items):
+    """定位评论发送键，优先 OCR 识别右下「发送」，找不到再回落固定坐标。"""
+    cands = [
+        it for it in (items or [])
+        if (it.text or "").strip() in ("发送", "Send")
+        and it.center[0] >= 280 and 450 <= it.center[1] <= 875
+    ]
+    if cands:
+        best = max(cands, key=lambda it: (it.center[1], it.center[0]))
+        return (int(best.center[0]), int(best.center[1]))
+    return C_COMMENT_SEND
+
+
+def _find_comment_close(items):
+    """定位评论面板右上关闭按钮，优先 OCR 识别 ×/关闭，找不到再回落固定坐标。"""
+    cands = [
+        it for it in (items or [])
+        if (it.text or "").strip() in ("×", "X", "✕", "关闭")
+        and it.center[0] >= 330 and 180 <= it.center[1] <= 380
+    ]
+    if cands:
+        best = min(cands, key=lambda it: it.center[1])
+        return (int(best.center[0]), int(best.center[1]))
+    return C_COMMENT_CLOSE
+
+
 def do_comment():
-    """概率评论：打开评论面板 → 输入随机模板 → 发送 → 关闭面板。"""
+    """概率评论：打开评论面板 → 校验面板真弹出 → 自适应定位输入并发送 → 关闭。
+
+    评论按钮定位不到、或面板没弹出来就直接中止，不连点输入框/发送——
+    广告卡把输入栏顶高时，这些裸点击会落在广告卡热区上。
+    """
     if not ENABLE_COMMENT or random.random() > COMMENT_PROB:
         return
     log("打开评论面板")
 
-    hit = _right_btn("COMMENT")
-    _tap_pt((hit[0], hit[1])) if hit else quick.tap2(*C_COMMENT)
+    hit = _right_btn("COMMENT", shot_items())
+    if not hit:
+        log("评论按钮没定位到，跳过评论")
+        return
+    _tap_pt((hit[0], hit[1]))
     time.sleep(POST_OPEN)
 
-    quick.tap2(*C_COMMENT_INPUT)
+    panel_items = shot_items()
+    if not _comment_panel_open(panel_items):
+        log("评论面板未弹出，跳过评论填写")
+        return
+
+    quick.tap2(*_find_comment_input(panel_items))
     time.sleep(0.5)
 
     text = random.choice(COMMENT_POOL)
     quick.keys(text)
     time.sleep(TAP_GAP)
 
-    # 发送按钮位置固定，直接点右下红色发送（不再整图 OCR，避免识别卡顿）
-    quick.tap2(*C_COMMENT_SEND)
+    send_pt = _find_comment_send(shot_items())
+    quick.tap2(*send_pt)
     time.sleep(0.5)
     log(f"已评论：{text}")
 
-    # 关闭评论面板
-    quick.tap2(*C_COMMENT_CLOSE)
-    time.sleep(TAP_GAP)
+    # 关闭评论面板（若面板仍在，再点右上关闭）
+    after_items = shot_items()
+    if _comment_panel_open(after_items) or any("评论" in (it.text or "") and it.center[1] < 360 for it in after_items):
+        quick.tap2(*_find_comment_close(after_items))
+        time.sleep(TAP_GAP)
 
 
 def _tap_back_arrow():
-    """点左上返回箭头（快手播放页 / 结果页边缘右滑手势退不出，必须点箭头）。
-
-    8101 上箭头实际在 (31, 81)，按 414 基准缩放只算到 (25, 57)，同样会点空；
-    优先按 source 的 common nav back 节点点，认不到才用常量兜底。
-    """
-    pos = None
-    for n in _src_nodes():
-        if "nav back" in (n["name"] or "") and n["pt"][0] < 120 and n["pt"][1] < 160:
-            pos = n["pt"]
-            break
-    if pos:
-        _tap_pt(pos)
-    else:
-        quick.tap2(*C_BACK)
+    """点左上返回箭头（快手播放页 / 结果页边缘右滑手势退不出，必须点箭头）。"""
+    ks_common.tap_back_arrow(quick, screen, fallback_pt=C_BACK, tap_fn=_tap_pt)
     time.sleep(POST_OPEN)
 
 
@@ -704,8 +730,12 @@ def _in_player(items):
 
 
 def _swipe_next():
-    """播放页上滑切换到下一条视频。"""
-    quick.swipe2(207, 700, 207, 250, 300)
+    """播放页上滑切换到下一条视频。
+
+    起点抬到画面中上部空白：底部推荐卡/广告挂件压在 y>650 一段，从那里起滑
+    会被卡片判定成点击；x 也避开右侧互动栏（x>330）。
+    """
+    quick.swipe2(150, 560, 150, 250, 300)
     time.sleep(POST_OPEN + 0.3)
 
 
@@ -817,6 +847,7 @@ def main():
     if cur in KUAISHOU_BUNDLES and cur != KUAISHOU_BUNDLE:
         log(f"当前前台是 {cur}，跟随它（参数给的是 {KUAISHOU_BUNDLE}）")
         KUAISHOU_BUNDLE = cur
+    quick.set_target_bundle(KUAISHOU_BUNDLE)
     if MINUTES > 0 or quick.active_bundle() != KUAISHOU_BUNDLE:
         prepare()
     deadline = 0.0

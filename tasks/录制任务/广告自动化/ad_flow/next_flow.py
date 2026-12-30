@@ -77,9 +77,11 @@ def watch_new_capsule(before="", timeout=NEW_CAPSULE_TIMEOUT):
     return False
 
 
-def _tap_capsule_x(items):
-    """点播放页结算态胶囊的 ×。位置按这条 OCR 的右边界算，不写死。"""
-    pos = player._capsule_x(items)
+def _tap_capsule_x(items, nodes=None):
+    """点播放页结算态胶囊的 ×。节点 frame 优先，OCR 框过宽时走兜底。"""
+    if nodes is None:
+        nodes = collect.nodes()
+    pos = player._capsule_x(items, nodes)
     if pos is None:
         return False
     actions.tap(*pos)
